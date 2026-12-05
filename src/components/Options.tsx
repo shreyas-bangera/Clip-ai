@@ -22,7 +22,7 @@ export function OptionsForm({ value, change }: { value: Options; change: (option
         <Switch accessibilityLabel="AI narration" value={value.narration} onValueChange={narration => change({ ...value, narration })} trackColor={{ true: '#76559d' }} thumbColor={value.narration ? c.accent : c.muted} />
       </View>
       {value.narration && <Choices values={voices} selected={value.voice} onSelect={voice => change({ ...value, voice })}/>}
-      {(value.narration || value.subtitles) && <Choices values={['English', 'Hindi'] as const} selected={value.language} onSelect={language => change({ ...value, language })}/>}
+      <Text style={s.small}>Korean and Hindi speech is translated into English.</Text>
     </View>
     <View style={s.panel}>
       <View style={s.between}><View style={{ flex: 1 }}><Text style={s.title}>Burned-in subtitles</Text><Text style={s.small}>Captions appear directly on the video</Text></View>

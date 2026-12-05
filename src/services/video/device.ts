@@ -6,6 +6,7 @@ export const root = RNFS.DocumentDirectoryPath + '/clipai';
 export const work = (id: string) => root + '/' + id;
 export const temp = (id: string) => work(id) + '/temp';
 export const device = NativeModules.ClipDevice as {
+  narrate: (script: string, file: string, voice: string) => Promise<void>;
   publish: (file: string, name: string) => Promise<string>;
   share: (uris: string[]) => Promise<void>;
   progress: (label: string, percent: number) => Promise<void>;
@@ -38,7 +39,16 @@ export async function probe(path: string) {
   if (!media) throw new Error('Could not read this video. Choose a playable MP4, MOV, MKV or WebM file.');
   const streams = media.getStreams() || [];
   const video = streams.find(s => s.getType() === 'video' && s.getAllProperties()?.disposition?.attached_pic !== 1);
+  const languages: Record<string, string> = { kor: 'Korean', ko: 'Korean', hin: 'Hindi', hi: 'Hindi', eng: 'English', en: 'English', jpn: 'Japanese', tam: 'Tamil', tel: 'Telugu' };
+  const audio = streams.filter(stream => stream.getType() === 'audio');
+  const audioTracks = audio.map((stream, index) => {
+    const tags = stream.getTags() || {};
+    const language = String(tags.language || 'und').toLowerCase();
+    const label = [languages[language] || (language !== 'und' ? language : ''), tags.title].filter(Boolean).join(' · ');
+    return { index, label: 'Track ' + (index + 1) + (label ? ' · ' + label : '') };
+  });
   return {
+    audioTracks, audioTrack: Math.max(0, audio.findIndex(stream => Number(stream.getAllProperties()?.disposition?.default) === 1)),
     duration: Number(media.getDuration()), width: Number(video?.getWidth() || 0), height: Number(video?.getHeight() || 0),
     hasAudio: streams.some(s => s.getType() === 'audio'),
   };

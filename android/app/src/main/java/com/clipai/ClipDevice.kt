@@ -8,6 +8,10 @@ import android.graphics.BitmapFactory
 import android.graphics.PointF
 import android.media.FaceDetector
 import android.media.MediaScannerConnection
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -32,6 +36,46 @@ class ClipDevicePackage : ReactPackage {
 class ClipDevice(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     private val worker = Executors.newSingleThreadExecutor()
     override fun getName(): String = "ClipDevice"
+
+    @ReactMethod
+    fun narrate(script: String, path: String, voiceStyle: String, promise: Promise) {
+        val main = Handler(Looper.getMainLooper())
+        val engine = "com.github.olga_yakovleva.rhvoice.android"
+        main.post {
+            var speech: TextToSpeech? = null
+            val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun finish(error: String?) {
+                if (!finished.compareAndSet(false, true)) return
+                main.post {
+                    speech?.shutdown()
+                    if (error == null) promise.resolve(null) else promise.reject("VOICE", error)
+                }
+            }
+            val packages = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE).setPackage(engine), 0)
+            if (packages.isEmpty()) {
+                finish("Install RHVoice and download an English voice in RHVoice first.")
+                return@post
+            }
+            main.postDelayed({ finish("RHVoice timed out. Check the installed English voice.") }, 180000)
+            speech = TextToSpeech(context, { status -> main.post {
+                val tts = speech
+                if (status != TextToSpeech.SUCCESS || tts == null || tts.setLanguage(java.util.Locale.US) < 0) {
+                    finish("Download an English voice in RHVoice and retry.")
+                } else {
+                    tts.setPitch(when (voiceStyle) { "Deep" -> 0.85f; "Bright" -> 1.12f; else -> 1f })
+                    tts.setSpeechRate(if (voiceStyle == "Energetic") 1.12f else 1f)
+                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) { finish(null) }
+                        @Deprecated("Android callback")
+                        override fun onError(id: String?) { finish("RHVoice could not synthesize this script.") }
+                    })
+                    if (tts.synthesizeToFile(script, null, File(path), "clip") != TextToSpeech.SUCCESS)
+                        finish("RHVoice could not write the narration.")
+                }
+            } }, engine)
+        }
+    }
 
     @ReactMethod
     fun publish(path: String, name: String, promise: Promise) {

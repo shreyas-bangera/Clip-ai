@@ -6,7 +6,7 @@ export function tempo(speed: number): string {
 }
 
 export function renderArgs(input: {
-  source: string; target: string; from: number; duration: number; hasAudio: boolean;
+  source: string; target: string; from: number; duration: number; hasAudio: boolean; audioTrack?: number;
   faceCenter?: number; voice?: string; voiceSpeed: number; captions?: string; fonts?: string; quality: Options['quality'];
 }) {
   const { source, target, from, duration, voice, voiceSpeed, captions, fonts, hasAudio, quality, faceCenter } = input;
@@ -25,11 +25,11 @@ export function renderArgs(input: {
   if (voice) {
     filter.push('[1:a:0]' + tempo(voiceSpeed) + ',aformat=channel_layouts=stereo,apad[narration]');
     if (hasAudio) {
-      filter.push('[0:a:0]volume=0.3,aformat=channel_layouts=stereo[original]',
+      filter.push('[0:a:' + (input.audioTrack ?? 0) + ']volume=0.3,aformat=channel_layouts=stereo[original]',
         '[narration][original]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0[a]');
     }
   } else if (hasAudio) {
-    filter.push('[0:a:0]afade=t=in:d=0.5,afade=t=out:st=' + endFade + ':d=0.5[a]');
+    filter.push('[0:a:' + (input.audioTrack ?? 0) + ']afade=t=in:d=0.5,afade=t=out:st=' + endFade + ':d=0.5[a]');
   }
 
   const bitrate = { High: '8000k', Medium: '3000k', Fast: '2200k' }[quality];

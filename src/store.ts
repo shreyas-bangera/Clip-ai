@@ -42,7 +42,6 @@ export const useStudio = create<Store>((set, get) => ({
     let lastUpdate = 0;
     try {
       const keys = await getCredentials();
-      if (!keys.openai.trim()) throw new Error('Add your OpenAI API key in Settings, then resume this project.');
       await notificationPermission();
       await device.progress('Preparing the episode', 0);
       await get().put({ ...project, settings, status: 'processing', error: undefined });
@@ -74,7 +73,6 @@ export const useStudio = create<Store>((set, get) => ({
     set({ active: project.id, progress: { stage: 3, percent: 0, detail: 'Preparing clip', since } });
     try {
       const keys = await getCredentials();
-      if (!keys.openai) throw new Error('Add your OpenAI key in Settings.');
       await notificationPermission();
       await device.progress('Updating clip', 0);
       const reuseVoice = !voiceOnly && old.script === moment.script && old.voice === edit.voice;

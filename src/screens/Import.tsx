@@ -9,7 +9,7 @@ import { remove, work } from '../services/video/device';
 import { bytes, time } from '../utils/format';
 import { useStudio } from '../store';
 import { OptionsForm } from '../components/Options';
-import { Button, c, Header, Icon, Page, s } from '../components/ui';
+import { Button, c, Choices, Header, Icon, Page, s } from '../components/ui';
 
 export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>) {
   const [options, setOptions] = useState(defaults);
@@ -17,6 +17,7 @@ export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>)
   const [link, setLink] = useState('');
   const [showLink, setShowLink] = useState(false);
   const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const studio = useStudio();
@@ -25,11 +26,11 @@ export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>)
   }, []);
 
   async function choose(source: () => VideoSource | Promise<VideoSource>) {
-    setBusy(true);
+    setStatus('Opening import…'); setBusy(true);
     setError('');
     try {
       const value = await source();
-      const imported = await importVideo(value, options);
+      const imported = await importVideo(value, options, setStatus);
       try { await studio.put(imported); } catch (problem) { await remove(work(imported.id)); throw problem; }
       setProject(imported);
     } catch (problem) {
@@ -49,6 +50,11 @@ export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>)
           </View>
         </View>
       </View>
+      {project.audioTracks && project.audioTracks.length > 1 && <View style={s.panel}>
+        <Text style={s.title}>Source audio track</Text>
+        <Choices values={project.audioTracks.map(track => track.index)} selected={project.audioTrack ?? 0}
+          label={index => project.audioTracks![index].label} onSelect={audioTrack => setProject({ ...project, audioTrack })}/>
+      </View>}
       <OptionsForm value={options} change={setOptions}/>
       <Button label={'Create ' + options.count + ' shorts'} icon="creation" disabled={Boolean(studio.active)} onPress={() => {
         navigation.replace('Project', { id: project.id });
@@ -61,7 +67,7 @@ export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>)
       <Pressable disabled={busy || loading} accessibilityRole="button" accessibilityLabel="Browse video files"
         onPress={() => choose(pickVideo)} style={styles.drop}>
         {busy ? <ActivityIndicator color={c.accent} size="large"/> : <Icon name="file-video-outline" size={36}/>}
-        <Text style={s.title}>{busy ? 'Preparing video…' : 'Browse video files'}</Text>
+        <Text style={s.title}>{busy ? status : 'Browse video files'}</Text>
         <Text style={s.small}>MP4, MOV, MKV, WebM · Up to 4 GB or 3 hours</Text>
       </Pressable>
       <Button label={showLink ? 'Hide link input' : 'Use a video link'} icon="link-variant" variant="outline" onPress={() => setShowLink(!showLink)}/>

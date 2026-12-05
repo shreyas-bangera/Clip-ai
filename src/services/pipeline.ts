@@ -1,12 +1,10 @@
 import RNFS from 'react-native-fs';
-import { initWhisper } from 'whisper.rn';
 import type { Caption, Clip, Credentials, Moment, Project, Transcript } from '../types';
 import { bound } from '../utils/format';
-import { narrate, transcribe, translateCaptions, TemporaryError } from './ai/providers';
+import { transcribe, TemporaryError } from './ai/providers';
 import { chooseMoments } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
 import { renderArgs, subtitleFile, timedWords, tempo } from './video/render';
-import { modelFile } from './project';
 
 export const steps = [
   'Extracting audio', 'Transcribing dialogue', 'Analysing key moments', 'Creating vertical clips',
@@ -24,7 +22,7 @@ const jsonWrite = async (path: string, data: unknown) => {
   await RNFS.moveFile(staging, path);
 };
 const audioArgs = (project: Project, from: number, seconds: number, wav: string) => [
-  '-y', '-ss', String(from), '-i', project.source, '-map', '0:a:0', '-t', String(seconds),
+  '-y', '-ss', String(from), '-i', project.source, '-map', '0:a:' + (project.audioTrack ?? 0), '-t', String(seconds),
   '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav,
 ];
 const excerpt = (transcript: Caption[], start: number, end: number) =>
@@ -32,15 +30,14 @@ const excerpt = (transcript: Caption[], start: number, end: number) =>
 const relative = (lines: Caption[], start: number, end: number): Caption[] =>
   excerpt(lines, start, end).map(item => ({ ...item, start: Math.max(0, item.start - start), end: Math.min(end, item.end) - start }));
 
-async function episodeTranscript(project: Project, keys: Credentials, update: Update): Promise<Transcript> {
+async function episodeTranscript(project: Project, update: Update): Promise<Transcript> {
   const result: Transcript = { segments: [], words: [] };
   if (!project.hasAudio) return result;
-  const chunkLength = 480;
+  const chunkLength = 90;
   const chunks = Math.ceil(project.duration / chunkLength);
-  let offline: Awaited<ReturnType<typeof initWhisper>> | undefined;
-  try {
+
     for (let i = 0; i < chunks; i++) {
-      const cache = work(project.id) + '/transcript-' + i + '.json';
+      const cache = work(project.id) + '/english-transcript-' + i + '.json';
       const start = i * chunkLength;
       let sample = await jsonRead<Transcript>(cache);
       if (!sample) {
@@ -49,17 +46,8 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
         try {
           await ffmpeg(audioArgs(project, start, Math.min(project.duration - start, chunkLength), wav));
           update(1, Math.round(10 + i / chunks * 20), 'Speech part ' + (i + 1) + ' of ' + chunks);
-          try {
-            if (offline) throw new TemporaryError('Using installed Whisper model.');
-            sample = await transcribe(wav, keys.openai);
-          } catch (error) {
-            if (!(await RNFS.exists(modelFile))) throw error;
-            offline ??= await initWhisper({ filePath: modelFile, useGpu: false });
-            const transcribed = await offline.transcribe(wav, { language: 'auto', maxThreads: 3 }).promise;
-            const segments = transcribed.segments.map(item => ({ start: item.t0 / 100, end: item.t1 / 100, text: item.text.trim() }))
-              .filter(item => item.end > item.start && item.text);
-            sample = { segments, words: timedWords(segments) };
-          }
+          sample = await transcribe(wav, percent => update(1, Math.round(3 + 27 * (i + percent / 100) / chunks),
+            'Translating speech · part ' + (i + 1) + '/' + chunks + ' · ' + percent + '%'));
           await jsonWrite(cache, sample);
         } finally { await remove(wav); }
       }
@@ -67,7 +55,7 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
         result[field].push(...sample[field].map(line => ({ ...line, start: line.start + start, end: line.end + start })));
       }
     }
-  } finally { await offline?.release(); }
+
   return result;
 }
 
@@ -86,8 +74,8 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
   const draft = scratch + '/render.mp4';
   const file = publishDir + '/' + fileName;
   const thumbnail = publishDir + '/thumbnail.jpg';
-  const voiceFile = directory + '/voice-' + moment.id + '.mp3';
-  const voiceDraft = scratch + '/voice.mp3';
+  const voiceFile = directory + '/voice-' + moment.id + '.wav';
+  const voiceDraft = scratch + '/voice.wav';
   const captionFile = scratch + '/captions.ass';
   const aligned = scratch + '/speech.wav';
   const base = Math.round(55 + 43 * index / total);
@@ -114,7 +102,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
       update(4, base + Math.round(share * 0.08), detail);
       if (reuseVoice && await RNFS.exists(voiceFile)) voice = voiceFile;
       else {
-        await narrate(moment.script, voiceDraft, options, keys);
+        await device.narrate(moment.script, voiceDraft, options.voice);
         voice = voiceDraft;
         newVoice = true;
       }
@@ -123,18 +111,18 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
       voiceSpeed = Math.max(1, voiceInfo.duration / (duration - 0.4));
       if (options.subtitles) {
         await ffmpeg(['-y', '-i', voice, '-af', tempo(voiceSpeed), '-t', String(duration), '-ar', '16000', '-ac', '1', aligned]);
-        const spoken = await transcribe(aligned, keys.openai);
+        const spoken = await transcribe(aligned);
         captions = relative(spoken.words.length ? spoken.words : timedWords(spoken.segments), 0, duration);
         if (!captions.length) throw new Error('Could not align the narration to subtitles. Retry this clip.');
       }
     } else if (options.subtitles && lines.length) {
-      captions = timedWords(await translateCaptions(lines, keys.openai, options.language));
+      captions = timedWords(lines);
     }
     if (captions.length) await RNFS.writeFile(captionFile, subtitleFile(captions, options.subtitleStyle, subtitlePosition, duration, 'Roboto'));
     update(5, base + Math.round(share * 0.2), detail);
     // Android's Noto fonts include fallbacks for names and Hindi captions.
     await ffmpeg(renderArgs({
-      source: project.source, target: draft, from: moment.start, duration, hasAudio: project.hasAudio,
+      source: project.source, target: draft, from: moment.start, duration, hasAudio: project.hasAudio, audioTrack: project.audioTrack,
       faceCenter: faceCenter ?? undefined, voice, voiceSpeed, captions: captions.length ? captionFile : undefined,
       fonts: captions.length ? await device.fonts() : undefined, quality: options.quality,
     }), ms => update(5, base + Math.round(share * (0.2 + 0.75 * bound(ms / (duration * 1000), 0, 1))), detail));
@@ -152,7 +140,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
 }
 
 export async function loadTranscript(project: Project): Promise<Transcript> {
-  const path = work(project.id) + '/full-transcript.json';
+  const path = work(project.id) + '/english-full-transcript.json';
   return (await jsonRead<Transcript>(path)) ?? { segments: [], words: [] };
 }
 
@@ -165,11 +153,11 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   if (space.freeSpace < Math.max(300 * 1024 ** 2, remaining * project.settings.length * 1.25 * 1024 ** 2)) {
     throw new Error('Free up storage before creating shorts.');
   }
-  let moments = await jsonRead<Moment[]>(directory + '/moments.json');
-  let transcript = await jsonRead<Transcript>(directory + '/full-transcript.json');
+  let moments = await jsonRead<Moment[]>(directory + '/english-moments.json');
+  let transcript = await jsonRead<Transcript>(directory + '/english-full-transcript.json');
   if (!transcript) {
-    transcript = await episodeTranscript(project, keys, update);
-    await jsonWrite(directory + '/full-transcript.json', transcript);
+    transcript = await episodeTranscript(project, update);
+    await jsonWrite(directory + '/english-full-transcript.json', transcript);
   }
   if (!moments) {
     update(2, 30, 'Finding visual scene changes');
@@ -179,10 +167,10 @@ export async function runProject(project: Project, keys: Credentials, update: Up
       await jsonWrite(directory + '/cuts.json', cuts);
     }
     update(2, 42, 'Ranking scenes by hook, emotion and payoff');
-    moments = await chooseMoments(transcript.segments, cuts, project.duration, project.settings, keys.openai,
-      (start, end) => makeFrames(project.source, start, end, scratch), progress => update(2, 42 + Math.round(progress * 13), 'Ranking scenes'));
+    moments = await chooseMoments(transcript.segments, cuts, project.duration, project.settings, keys,
+      progress => update(2, 42 + Math.round(progress * 13), 'Ranking scenes'));
     if (!moments.length) throw new Error('No usable scenes were identified. Try a source with clear dialogue.');
-    await jsonWrite(directory + '/moments.json', moments);
+    await jsonWrite(directory + '/english-moments.json', moments);
   }
   const failures: string[] = [];
   for (const [index, moment] of moments.entries()) {

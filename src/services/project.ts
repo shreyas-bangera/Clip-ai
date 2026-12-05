@@ -38,12 +38,12 @@ export async function deleteProject(project: Project) {
 }
 export async function preferences() {
   const raw = await Storage.getItem('options');
-  return { ...defaults, ...(raw ? JSON.parse(raw) : {}) } as Options;
+  return { ...defaults, ...(raw ? JSON.parse(raw) : {}), language: 'English' } as Options;
 }
 export const savePreferences = (value: Options) => Storage.setItem('options', JSON.stringify(value));
 export async function getCredentials(): Promise<Credentials> {
   const raw = await Storage.getItem('credentials');
-  return { openai: '', eleven: '', google: '', ...(raw ? JSON.parse(raw) : {}) };
+  return { provider: 'Local', Groq: '', OpenRouter: '', ...(raw ? JSON.parse(raw) : {}) };
 }
 export const saveCredentials = (value: Credentials) => Storage.setItem('credentials', JSON.stringify(value));
 export const modelFile = root + '/whisper-model.bin';
@@ -79,11 +79,12 @@ export function videoLink(value: string): VideoSource {
     name: rawName && /\.(mp4|mov|mkv|webm)$/i.test(rawName) ? rawName : 'Episode', size: null, remote: true };
 }
 
-async function download(source: VideoSource, output: string) {
+async function download(source: VideoSource, output: string, status: (text: string) => void) {
   let tooBig = false;
   const task = RNFS.downloadFile({
     fromUrl: source.uri, toFile: output, progressInterval: 250,
     progress: info => {
+      status(info.contentLength > 0 ? 'Downloading · ' + Math.min(100, Math.floor(100 * info.bytesWritten / info.contentLength)) + '%' : 'Downloading · ' + Math.floor(info.bytesWritten / 1048576) + ' MB');
       if (info.bytesWritten > maxSize) {
         tooBig = true;
         RNFS.stopDownload(task.jobId);
@@ -95,7 +96,7 @@ async function download(source: VideoSource, output: string) {
   if (result.statusCode !== 200) throw new Error('The link returned HTTP ' + result.statusCode + '. Use a public video download URL.');
 }
 
-export async function importVideo(source: VideoSource, settings: Options): Promise<Project> {
+export async function importVideo(source: VideoSource, settings: Options, status: (text: string) => void): Promise<Project> {
   if (source.size && source.size > maxSize) throw new Error('Video exceeds the 4 GB limit.');
   const fs = await RNFS.getFSInfo();
   if (fs.freeSpace < (source.size || 0) + 300 * 1024 ** 2) throw new Error('Free up storage to import and process this episode.');
@@ -104,8 +105,19 @@ export async function importVideo(source: VideoSource, settings: Options): Promi
   await RNFS.mkdir(temp(id));
   const path = work(id) + '/original';
   try {
-    if (source.remote) await download(source, path);
-    else await RNFS.copyFile(source.uri, path);
+    if (source.remote) await download(source, path, status);
+    else {
+      let copying = true;
+      status(source.size ? 'Copying · 0%' : 'Copying video…');
+      const poll = setInterval(() => {
+        RNFS.stat(path).then(stat => {
+          if (copying && source.size) status('Copying · ' + Math.min(100, Math.floor(Number(stat.size) * 100 / source.size)) + '%');
+        }).catch(() => {});
+      }, 300);
+      try { await RNFS.copyFile(source.uri, path); }
+      finally { copying = false; clearInterval(poll); }
+    }
+    status('Reading video details…');
     const size = Number((await RNFS.stat(path)).size);
     if (size > maxSize) throw new Error('Video exceeds the 4 GB limit.');
     const media = await probe(path);
