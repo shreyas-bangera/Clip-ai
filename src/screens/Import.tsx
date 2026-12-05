@@ -1,0 +1,81 @@
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import DocumentPicker from 'react-native-document-picker';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { Routes } from '../navigation';
+import { defaults, type Project } from '../types';
+import { importVideo, pickVideo, preferences, videoLink, type VideoSource } from '../services/project';
+import { remove, work } from '../services/video/device';
+import { bytes, time } from '../utils/format';
+import { useStudio } from '../store';
+import { OptionsForm } from '../components/Options';
+import { Button, c, Header, Icon, Page, s } from '../components/ui';
+
+export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>) {
+  const [options, setOptions] = useState(defaults);
+  const [project, setProject] = useState<Project>();
+  const [link, setLink] = useState('');
+  const [showLink, setShowLink] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const studio = useStudio();
+  useEffect(() => {
+    preferences().then(setOptions).catch(problem => setError(String(problem))).finally(() => setLoading(false));
+  }, []);
+
+  async function choose(source: () => VideoSource | Promise<VideoSource>) {
+    setBusy(true);
+    setError('');
+    try {
+      const value = await source();
+      const imported = await importVideo(value, options);
+      try { await studio.put(imported); } catch (problem) { await remove(work(imported.id)); throw problem; }
+      setProject(imported);
+    } catch (problem) {
+      if (!DocumentPicker.isCancel(problem)) setError(problem instanceof Error ? problem.message : String(problem));
+    } finally { setBusy(false); }
+  }
+
+  return <Page>
+    <Header title="Import episode" back={navigation.goBack}/>
+    {project ? <>
+      <View style={s.panel}>
+        <View style={s.row}><View style={s.thumb}><Icon name="movie-open-outline"/>
+          <Image style={StyleSheet.absoluteFill} source={{ uri: 'file://' + work(project.id) + '/cover.jpg' }}/></View>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={s.title} numberOfLines={2}>{project.name}</Text>
+            <Text style={s.small}>{time(project.duration)}  ·  {project.width} × {project.height}  ·  {bytes(project.size)}</Text>
+          </View>
+        </View>
+      </View>
+      <OptionsForm value={options} change={setOptions}/>
+      <Button label={'Create ' + options.count + ' shorts'} icon="creation" disabled={Boolean(studio.active)} onPress={() => {
+        navigation.replace('Project', { id: project.id });
+        studio.start(project, options);
+      }}/>
+    </> : <>
+      <View style={{ gap: 6 }}><Text style={s.h1}>Choose a video</Text>
+        <Text style={s.body}>Pick a K-drama episode to find its strongest scenes.</Text>
+      </View>
+      <Pressable disabled={busy || loading} accessibilityRole="button" accessibilityLabel="Browse video files"
+        onPress={() => choose(pickVideo)} style={styles.drop}>
+        {busy ? <ActivityIndicator color={c.accent} size="large"/> : <Icon name="file-video-outline" size={36}/>}
+        <Text style={s.title}>{busy ? 'Preparing video…' : 'Browse video files'}</Text>
+        <Text style={s.small}>MP4, MOV, MKV, WebM · Up to 4 GB or 3 hours</Text>
+      </Pressable>
+      <Button label={showLink ? 'Hide link input' : 'Use a video link'} icon="link-variant" variant="outline" onPress={() => setShowLink(!showLink)}/>
+      {showLink && <View style={s.panel}>
+        <Text style={s.body}>Paste a public direct download or Google Drive file link.</Text>
+        <TextInput accessibilityLabel="Video download link" value={link} onChangeText={setLink} placeholder="https://…" placeholderTextColor={c.muted} autoCapitalize="none" keyboardType="url" style={s.input}/>
+        <Button label="Download video" icon="download-outline" busy={busy} disabled={!link.trim() || loading} onPress={() => choose(() => videoLink(link))}/>
+      </View>}
+    </>}
+    {!!error && <Text accessibilityLiveRegion="polite" style={[s.body, { color: c.warn }]}>{error}</Text>}
+  </Page>;
+}
+
+const styles = StyleSheet.create({
+  drop: { minHeight: 170, paddingVertical: 26, paddingHorizontal: 14, borderWidth: 1, borderStyle: 'dashed', borderColor: '#8d6db2',
+    borderRadius: 18, backgroundColor: '#211831', justifyContent: 'center', alignItems: 'center', gap: 12 },
+});

@@ -1,0 +1,93 @@
+import React from 'react';
+import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { Routes } from '../navigation';
+import { useStudio } from '../store';
+import { steps } from '../services/pipeline';
+import { work } from '../services/video/device';
+import { bytes, time } from '../utils/format';
+import { Button, c, Empty, Header, Icon, Page, s } from '../components/ui';
+
+export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Routes, 'Project'>) {
+  const studio = useStudio();
+  const project = studio.projects.find(p => p.id === route.params.id);
+  const progress = studio.active === route.params.id ? studio.progress : undefined;
+
+  if (!project) return <Page><Header title="Project" back={navigation.goBack}/><Empty title="Project unavailable" detail="Open another project from your library."/></Page>;
+
+  const remaining = progress && progress.percent >= 5 && progress.percent < 100
+    ? Math.max(1, Math.ceil((Date.now() - progress.since) / 60000 * (100 - progress.percent) / progress.percent)) : undefined;
+
+  const confirmDelete = () => Alert.alert('Delete this project?', 'The imported episode and clips in ClipAI will be deleted from this device.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete project', style: 'destructive', onPress: () =>
+      studio.destroy(project).then(navigation.goBack).catch(error => Alert.alert('Could not delete', String(error))) },
+  ]);
+
+  return <Page>
+    <Header title={progress ? 'Creating shorts' : 'Project'} back={navigation.goBack}
+      action={<Pressable accessibilityRole="button" accessibilityLabel="Delete project" disabled={Boolean(progress)} style={[s.square, progress && { opacity: 0.4 }]} onPress={confirmDelete}>
+        <Icon name="trash-can-outline" size={20}/></Pressable>}/>
+    <View style={s.panel}><View style={s.row}>
+      <View style={s.thumb}><Icon name="movie-open-outline"/><Image source={{ uri: 'file://' + work(project.id) + '/cover.jpg' }} style={StyleSheet.absoluteFill}/></View>
+      <View style={{ flex: 1, gap: 4 }}><Text style={s.title} numberOfLines={2}>{project.name}</Text>
+        <Text style={s.small}>{time(project.duration)} · {bytes(project.size)} · {project.settings.style}</Text></View>
+    </View></View>
+    {progress && <View style={s.panel}>
+      <View style={s.between}><Text style={[s.title, { flex: 1 }]}>{steps[progress.stage]}</Text><Text style={styles.percent}>{progress.percent}%</Text></View>
+      <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: progress.percent }} style={styles.track}>
+        <View style={[styles.bar, { width: `${Math.max(2, progress.percent)}%` as const }]}/>
+      </View>
+      <Text style={s.body}>{progress.detail}{remaining ? ' · About ' + remaining + ' min left' : ''}</Text>
+      <Text style={s.small}>You can leave this screen while ClipAI works.</Text>
+      {steps.slice(0, -1).map((step, i) => <View key={step} style={s.row}><Icon size={18}
+        name={i < progress.stage ? 'check-circle' : i === progress.stage ? 'progress-clock' : 'circle-outline'}
+        color={i < progress.stage ? c.green : i === progress.stage ? c.accent : c.muted}/>
+        <Text style={[s.small, i === progress.stage && { color: c.text }]}>{step}</Text>
+      </View>)}
+    </View>}
+    {!progress && project.status === 'paused' && <View style={s.panel}>
+      <Text style={s.title}>{project.error ? 'Processing paused' : 'Ready to create shorts'}</Text>
+      {!!project.error && <Text selectable style={[s.body, { color: c.warn }]}>{project.error}</Text>}
+      <Button label={project.error ? 'Resume processing' : 'Create shorts'} icon="play" disabled={Boolean(studio.active)}
+        onPress={() => studio.start(project, project.settings)}/>
+    </View>}
+    {!progress && project.status === 'ready' && project.error && <Text style={s.body}>{project.error}</Text>}
+    {!!project.clips.length && <>
+      <View style={s.between}><Text style={s.headerText}>{project.clips.length} {project.clips.length === 1 ? 'short' : 'shorts'}</Text>
+        <Pressable style={s.square} accessibilityLabel="Export all shorts" accessibilityRole="button" onPress={() => navigation.navigate('Export', { id: project.id })}>
+          <Icon name="tray-arrow-down"/>
+        </Pressable>
+      </View>
+      <View style={styles.grid}>
+        {project.clips.map(clip => <Pressable key={clip.id} accessibilityRole="button" style={styles.card} onPress={() =>
+          navigation.navigate('Editor', { id: project.id, clip: clip.id })}>
+          <View style={styles.cover}>
+            <Image style={StyleSheet.absoluteFill} resizeMode="cover" source={{ uri: 'file://' + clip.thumbnail }}/>
+            <View style={styles.score}><Icon name="lightning-bolt" size={15}/><Text style={styles.scoreText}>{clip.score}</Text></View>
+            <View style={styles.play}><Icon name="play" color={c.text}/></View>
+            <Text style={styles.length}>{time(clip.end - clip.start)}</Text>
+          </View>
+          <View style={{ padding: 10, gap: 5 }}>
+            <Text numberOfLines={2} style={s.title}>{clip.title}</Text>
+            <Text numberOfLines={2} style={s.small}>{clip.hook}</Text>
+            {!!clip.snippet && <Text numberOfLines={2} style={[s.small, { fontSize: 11 }]}>{clip.snippet}</Text>}
+          </View>
+        </Pressable>)}
+      </View>
+    </>}
+  </Page>;
+}
+
+const styles = StyleSheet.create({
+  percent: { color: c.accent, fontSize: 26, fontWeight: '900' },
+  track: { height: 8, backgroundColor: c.border, borderRadius: 10, overflow: 'hidden' },
+  bar: { height: '100%', backgroundColor: c.accent },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
+  card: { width: '48.5%', backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 14, overflow: 'hidden' },
+  cover: { width: '100%', aspectRatio: 0.72, backgroundColor: c.raised, alignItems: 'center', justifyContent: 'center' },
+  score: { position: 'absolute', top: 9, left: 9, flexDirection: 'row', padding: 5, borderRadius: 8, alignItems: 'center', backgroundColor: '#221633ee' },
+  scoreText: { color: c.accent, fontWeight: '900' },
+  play: { height: 41, width: 41, borderRadius: 21, backgroundColor: '#0e0d14b0', alignItems: 'center', justifyContent: 'center' },
+  length: { position: 'absolute', bottom: 9, right: 9, backgroundColor: '#0e0d14dd', color: c.text, borderRadius: 5, padding: 5, fontSize: 11, fontWeight: '800' },
+});
