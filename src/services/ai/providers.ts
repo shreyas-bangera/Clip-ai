@@ -18,11 +18,11 @@ export function cloudKey(keys: Credentials, provider: keyof typeof cloudEndpoint
 }
 
 export class TemporaryError extends Error {}
-export async function request(url: string, init: RequestInit, attempts = 3): Promise<Response> {
+export async function request(url: string, init: RequestInit, attempts = 3, timeoutMs = 180_000): Promise<Response> {
   let failure = new TemporaryError('Connection interrupted. Reconnect and resume the project.');
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 180_000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, { ...init, signal: controller.signal });
       if (response.ok) return response;
@@ -43,15 +43,22 @@ export async function request(url: string, init: RequestInit, attempts = 3): Pro
 }
 
 
-export async function transcribe(path: string, progress?: (value: number) => void): Promise<Transcript> {
+export async function openLocalTranscriber() {
   if (!await RNFS.exists(models.Whisper.file)) throw new Error('Download multilingual Whisper in Settings.');
-  const ctx = await initWhisper({filePath: models.Whisper.file, useGpu: false});
+  return initWhisper({filePath: models.Whisper.file, useGpu: false});
+}
+
+export async function transcribe(path: string, progress?: (value: number) => void,
+  context?: Awaited<ReturnType<typeof openLocalTranscriber>>): Promise<Transcript> {
+  const ctx = context ?? await openLocalTranscriber();
   try {
     const result = await ctx.transcribe(path, {translate: true, language: 'auto', maxThreads: 3, onProgress: progress}).promise;
     const segments = result.segments.map(s => ({start: s.t0 / 100, end: s.t1 / 100, text: s.text.trim()}))
       .filter(s => s.end > s.start && s.text);
     return {segments, words: []};
-  } finally { await ctx.release(); }
+  } finally {
+    if (!context) await ctx.release();
+  }
 }
 
 export async function chat(keys: Credentials, instruction: string, input: string): Promise<string> {
@@ -64,15 +71,33 @@ export async function chat(keys: Credentials, instruction: string, input: string
       return result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     } finally { await ctx.release(); }
   }
-  const key = cloudKey(keys, keys.provider);
-  const endpoint = cloudEndpoints[keys.provider];
-  const modelConfig = keys.provider === 'OpenRouter' ? undefined : providerModels[keys.provider];
+  return hostedChat(keys, keys.provider, messages);
+}
+
+export async function testHostedConnection(keys: Credentials) {
+  const provider = keys.provider;
+  if (provider === 'Local') throw new Error('Select a hosted provider to test a connection.');
+  await hostedChat(keys, provider, [{role: 'user', content: 'Reply with the word OK.'}], true);
+}
+
+async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoints,
+  messages: {role: string; content: string}[], test = false): Promise<string> {
+  const key = cloudKey(keys, provider);
+  const endpoint = cloudEndpoints[provider];
+  const modelConfig = provider === 'OpenRouter' ? undefined : providerModels[provider];
   const model = modelConfig ? (keys[modelConfig.field] ?? modelConfig.defaultModel) : 'nvidia/nemotron-3-ultra-550b-a55b:free';
-  const response = await request(endpoint + 'chat/completions', {
-    method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
-    body: JSON.stringify({messages, model, temperature: 0.2}),
-  });
-  const result = await response.json();
-  if (!result.choices?.[0]?.message?.content) throw new Error(keys.provider + ' returned an empty response.');
-  return result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+  try {
+    const response = await request(endpoint + 'chat/completions', {
+      method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
+      body: JSON.stringify({messages, model, temperature: 0.2, ...(test ? {max_tokens: 512} : {})}),
+    }, test ? 1 : 3, test ? 20_000 : undefined);
+    const result = await response.json();
+    const text = result.choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text.trim()) throw new Error(provider + ' returned an empty response.');
+    return text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+  } catch (error) {
+    if (!test || !(error instanceof Error)) throw error;
+    const safeMessage = error.message.split(key).join('[redacted]');
+    throw new Error(safeMessage.replace(/ Reconnect and resume the project\.| Resume when it is available/g, ''));
+  }
 }

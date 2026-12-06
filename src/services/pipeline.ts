@@ -1,7 +1,7 @@
 import RNFS from 'react-native-fs';
 import type { Caption, Clip, Credentials, Moment, Project, Transcript } from '../types';
 import { bound } from '../utils/format';
-import { TemporaryError } from './ai/providers';
+import { openLocalTranscriber, TemporaryError } from './ai/providers';
 import { narrateSpeech, transcribeSpeech } from './ai/speech';
 import { chooseMoments } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
@@ -37,19 +37,23 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
   const chunkLength = 90;
   const cachePrefix = keys.provider === 'Local' ? '/english-transcript-' : '/english-transcript-' + keys.provider + '-';
   const chunks = Math.ceil(project.duration / chunkLength);
+  let localContext: Awaited<ReturnType<typeof openLocalTranscriber>> | undefined;
 
+  try {
     for (let i = 0; i < chunks; i++) {
       const cache = work(project.id) + cachePrefix + i + '.json';
       const start = i * chunkLength;
       let sample = await jsonRead<Transcript>(cache);
       if (!sample) {
         const wav = temp(project.id) + '/audio.wav';
-        update(0, Math.round(3 + i / chunks * 24), 'Audio part ' + (i + 1) + ' of ' + chunks);
+        const progressAt = (fraction: number) => Math.round(3 + 27 * (i + fraction) / chunks);
+        update(0, progressAt(0), 'Audio part ' + (i + 1) + ' of ' + chunks);
         try {
           await ffmpeg(audioArgs(project, start, Math.min(project.duration - start, chunkLength), wav));
-          update(1, Math.round(10 + i / chunks * 20), 'Speech part ' + (i + 1) + ' of ' + chunks);
-          sample = await transcribeSpeech(wav, keys, percent => update(1, Math.round(3 + 27 * (i + percent / 100) / chunks),
-            'Translating speech · part ' + (i + 1) + '/' + chunks + ' · ' + percent + '%'));
+          update(1, progressAt(0.1), 'Speech part ' + (i + 1) + ' of ' + chunks);
+          if (keys.provider === 'Local') localContext ??= await openLocalTranscriber();
+          sample = await transcribeSpeech(wav, keys, percent => update(1, progressAt(0.1 + 0.9 * percent / 100),
+            'Translating speech · part ' + (i + 1) + '/' + chunks + ' · ' + percent + '%'), localContext);
           await jsonWrite(cache, sample);
         } finally { await remove(wav); }
       }
@@ -57,7 +61,9 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
         result[field].push(...sample[field].map(line => ({ ...line, start: line.start + start, end: line.end + start })));
       }
     }
-
+  } finally {
+    await localContext?.release();
+  }
   return result;
 }
 

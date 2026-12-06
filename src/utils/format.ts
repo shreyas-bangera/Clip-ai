@@ -6,3 +6,11 @@ export function time(seconds: number) {
 export function bytes(size: number) {
   return size >= 1024 ** 3 ? (size / 1024 ** 3).toFixed(1) + ' GB' : (size / 1024 ** 2).toFixed(1) + ' MB';
 }
+
+
+export function progressDeadline(start: number, now: number, percent: number, previousPercent: number, previousDeadline?: number) {
+  if (percent >= 100) return undefined;
+  if (percent < 10 || percent <= previousPercent || now <= start) return previousDeadline;
+  const end = now + (now - start) * (100 - percent) / percent;
+  return Math.min(end, previousDeadline ?? end);
+}

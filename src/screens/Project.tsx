@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { Routes } from '../navigation';
@@ -8,15 +8,28 @@ import { work } from '../services/video/device';
 import { bytes, time } from '../utils/format';
 import { Button, c, Empty, Header, Icon, Page, s } from '../components/ui';
 
+function ProgressDetail({ detail, deadline }: { detail: string; deadline?: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!deadline) return;
+    setNow(Date.now());
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= deadline) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [deadline]);
+  const remaining = deadline ? Math.ceil((deadline - Math.max(now, Date.now())) / 1000) : 0;
+  return <Text style={s.body}>{detail}{remaining > 0 ? ' · About ' + time(remaining) + ' left' : ''}</Text>;
+}
+
 export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Routes, 'Project'>) {
   const studio = useStudio();
   const project = studio.projects.find(p => p.id === route.params.id);
   const progress = studio.active === route.params.id ? studio.progress : undefined;
 
   if (!project) return <Page><Header title="Project" back={navigation.goBack}/><Empty title="Project unavailable" detail="Open another project from your library."/></Page>;
-
-  const remaining = progress && progress.percent >= 5 && progress.percent < 100
-    ? Math.max(1, Math.ceil((Date.now() - progress.since) / 60000 * (100 - progress.percent) / progress.percent)) : undefined;
 
   const confirmDelete = () => Alert.alert('Delete this project?', 'The imported episode and clips in ClipAI will be deleted from this device.', [
     { text: 'Cancel', style: 'cancel' },
@@ -38,7 +51,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: progress.percent }} style={styles.track}>
         <View style={[styles.bar, { width: `${Math.max(2, progress.percent)}%` as const }]}/>
       </View>
-      <Text style={s.body}>{progress.detail}{remaining ? ' · About ' + remaining + ' min left' : ''}</Text>
+      <ProgressDetail detail={progress.detail} deadline={progress.deadline}/>
       <Text style={s.small}>You can leave this screen while ClipAI works.</Text>
       {steps.slice(0, -1).map((step, i) => <View key={step} style={s.row}><Icon size={18}
         name={i < progress.stage ? 'check-circle' : i === progress.stage ? 'progress-clock' : 'circle-outline'}

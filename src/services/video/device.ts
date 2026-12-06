@@ -69,7 +69,7 @@ export async function findCuts(source: string, update: (fraction: number) => voi
   const cuts: number[] = [];
   await ffmpeg([
     '-hide_banner', '-threads', '2', '-i', source, '-map', '0:V:0', '-an', '-vf',
-    "scale=240:-2,fps=1,select='gt(scene,0.32)',showinfo", '-f', 'null', '-',
+    "fps=1,scale=240:-2,select='gt(scene,0.32)',showinfo", '-f', 'null', '-',
   ], ms => update(Math.min(1, ms / 1000 / duration)), message => {
     for (const match of message.matchAll(/pts_time:([\d.]+)/g)) cuts.push(Number(match[1]));
   });

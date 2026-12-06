@@ -1,11 +1,12 @@
 import { Alert, PermissionsAndroid, Platform } from 'react-native';
 import { create } from 'zustand';
 import type { Clip, Moment, Options, Project } from './types';
+import { progressDeadline } from './utils/format';
 import { deleteProject, getCredentials, listProjects, saveProject } from './services/project';
 import { device, remove, temp } from './services/video/device';
 import { loadTranscript, renderClip, runProject, type Edit } from './services/pipeline';
 
-type Progress = { stage: number; percent: number; detail: string; since: number };
+type Progress = { stage: number; percent: number; detail: string; deadline?: number };
 type Store = {
   projects: Project[]; active?: string; progress?: Progress; error?: string; loaded: boolean;
   load: () => Promise<void>; put: (project: Project) => Promise<void>;
@@ -36,8 +37,7 @@ export const useStudio = create<Store>((set, get) => ({
   },
   start: async (project, settings) => {
     if (get().active) { Alert.alert('ClipAI is busy', 'Wait for the current project to finish.'); return; }
-    const since = Date.now();
-    set({ active: project.id, progress: { stage: 0, percent: 0, detail: 'Preparing the episode', since } });
+    set({ active: project.id, progress: { stage: 0, percent: 0, detail: 'Preparing the episode' } });
     let notified = -1;
     let lastUpdate = 0;
     try {
@@ -45,6 +45,7 @@ export const useStudio = create<Store>((set, get) => ({
       await notificationPermission();
       await device.progress('Preparing the episode', 0);
       await get().put({ ...project, settings, status: 'processing', error: undefined });
+      const since = Date.now();
       await runProject({ ...project, settings, status: 'processing', error: undefined }, keys, (stage, percent, detail) => {
         const now = Date.now();
         const previous = get().progress;
@@ -52,7 +53,8 @@ export const useStudio = create<Store>((set, get) => ({
         if (now - lastUpdate < 200 && previous?.stage === stage && percent !== 100) return;
         lastUpdate = now;
         const visible = Math.max(percent, previous?.percent ?? 0);
-        set({ progress: { stage, percent: visible, detail, since } });
+        const deadline = progressDeadline(since, now, visible, previous?.percent ?? 0, previous?.deadline);
+        set({ progress: { stage, percent: visible, detail, deadline } });
         if (visible !== notified) {
           notified = visible;
           device.progress(detail, visible).catch(() => {});
@@ -69,15 +71,14 @@ export const useStudio = create<Store>((set, get) => ({
   },
   regenerate: async (project, old, moment, edit, voiceOnly) => {
     if (get().active) throw new Error('Wait for the current project to finish processing.');
-    const since = Date.now();
-    set({ active: project.id, progress: { stage: 3, percent: 0, detail: 'Preparing clip', since } });
+    set({ active: project.id, progress: { stage: 3, percent: 0, detail: 'Preparing clip' } });
     try {
       const keys = await getCredentials();
       await notificationPermission();
       await device.progress('Updating clip', 0);
       const reuseVoice = !voiceOnly && old.script === moment.script && old.voice === edit.voice;
       const updated = await renderClip(project, moment, keys, await loadTranscript(project), (stage, percent, detail) => {
-        set({ progress: { stage, percent, detail, since } });
+        set({ progress: { stage, percent, detail } });
       }, edit, 0, 1, reuseVoice);
       await get().put({ ...project, clips: project.clips.map(clip => clip.id === updated.id ? updated : clip) });
       await remove(old.file.slice(0, old.file.lastIndexOf('/'))).catch(() => {});

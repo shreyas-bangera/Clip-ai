@@ -4,6 +4,7 @@ import DocumentPicker from 'react-native-document-picker';
 import RNFS from 'react-native-fs';
 import { OptionsForm } from '../components/Options';
 import { Button, c, Choices, Header, Page, s, Section } from '../components/ui';
+import { testHostedConnection } from '../services/ai/providers';
 import { downloadModel, models } from '../services/models';
 import { getCredentials, preferences, saveCredentials, savePreferences, usedSpace } from '../services/project';
 import { useStudio } from '../store';
@@ -18,6 +19,7 @@ export function Settings() {
   const [busy, setBusy] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [connectionResult, setConnectionResult] = useState<{ draft: Credentials; message: string }>();
   const clearTemp = useStudio(state => state.clearTemp);
   const refresh = () => Promise.all([usedSpace().then(setStorage), Promise.all([RNFS.exists(models.Whisper.file), RNFS.exists(models.Qwen.file)]).then(([Whisper, Qwen]) => setInstalled({Whisper, Qwen}))]);
   useEffect(() => {
@@ -25,15 +27,17 @@ export function Settings() {
       .then(() => setLoaded(true)).catch(error => setFeedback(String(error)));
   }, []);
 
-  async function perform(key: string, task: () => Promise<unknown>, success: string) {
-    setBusy(key); setFeedback('');
-    try { await task(); setFeedback(success); }
-    catch (error) { if (!DocumentPicker.isCancel(error)) setFeedback(error instanceof Error ? error.message : String(error)); }
+  async function perform(key: string, task: () => Promise<unknown>, success: string, report: (message: string) => void = setFeedback) {
+    setBusy(key); report('');
+    try { await task(); report(success); }
+    catch (error) { if (!DocumentPicker.isCancel(error)) report(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(''); }
   }
 
   const modelConfig = keys.provider === 'Local' || keys.provider === 'OpenRouter' ? undefined : providerModels[keys.provider];
   const modelLabels: Record<string, string> | undefined = modelConfig?.labels;
+
+  const reportConnection = (message: string) => setConnectionResult({ draft: keys, message });
 
   return <Page>
     <Header title="Settings"/>
@@ -50,7 +54,14 @@ export function Settings() {
             label={model => modelLabels[model]} onSelect={model => setKeys({ ...keys, [modelConfig.field]: model })}/>
         </>}
         <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives audio for transcription, scene data for analysis, and scripts for narration. Pricing and limits depend on the provider.'}</Text>
-        <Button label="Save connection" disabled={!loaded || Boolean(busy)} onPress={() => perform('keys', () => saveCredentials(keys), 'Connection saved.')}/>
+        {keys.provider !== 'Local' && <Button label="Test connection" variant="outline"
+          busy={busy === 'test-connection'} disabled={!loaded || Boolean(busy) || !keys[keys.provider]?.trim()}
+          onPress={() => perform('test-connection', () => testHostedConnection(keys),
+            keys.provider + ' responded to the test prompt.', reportConnection)}/>}
+        <Button label="Save connection" disabled={!loaded || Boolean(busy)}
+          onPress={() => perform('keys', () => saveCredentials(keys), 'Connection saved.', reportConnection)}/>
+        {connectionResult?.draft === keys && !!connectionResult.message &&
+          <Text accessibilityLiveRegion="polite" style={s.body}>{connectionResult.message}</Text>}
       </View>
     </Section>
     <Section title="Offline models">
