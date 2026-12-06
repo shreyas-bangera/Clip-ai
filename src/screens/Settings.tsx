@@ -80,8 +80,19 @@ export function Settings() {
       {!!feedback && <Text accessibilityLiveRegion="polite" style={s.body}>{feedback}</Text>}
     </Section>
     <Section title="English narration">
-      <Text style={s.body}>For local narration, install RHVoice and download an English voice. Hosted providers use their own speech models.</Text>
-      <Button label="Get RHVoice" onPress={() => perform('voice', () => Linking.openURL('https://f-droid.org/packages/com.github.olga_yakovleva.rhvoice.android/'), '')}/>
+      <Choices values={['Automatic', 'Marmalade', 'RHVoice'] as const} selected={keys.narrationEngine ?? 'Automatic'}
+        label={engine => engine === 'Marmalade' ? 'Marmalade / Kokoro' : engine}
+        onSelect={narrationEngine => setKeys({...keys, narrationEngine})}/>
+      <Text style={s.small}>{keys.narrationEngine === 'Marmalade'
+        ? 'Install Marmalade, download Kokoro, and select an English voice inside Marmalade. ClipAI uses that voice for narration.'
+        : keys.narrationEngine === 'RHVoice' ? 'Install RHVoice and download an English voice.'
+        : 'Uses the selected API for narration, or RHVoice in Local mode.'}</Text>
+      <Button label="Get Marmalade" variant="outline" onPress={() => perform('voice', () => Linking.openURL('https://f-droid.org/en/packages/app.marmalade.tts/'), '')}/>
+      <Button label="Get RHVoice" variant="outline" onPress={() => perform('voice', () => Linking.openURL('https://f-droid.org/packages/com.github.olga_yakovleva.rhvoice.android/'), '')}/>
+      <Button label="Save narration engine" disabled={!loaded || Boolean(busy)}
+        onPress={() => perform('keys', () => saveCredentials(keys), 'Narration engine saved.', reportConnection)}/>
+      {connectionResult?.draft === keys && !!connectionResult.message &&
+        <Text accessibilityLiveRegion="polite" style={s.small}>{connectionResult.message}</Text>}
     </Section>
     <Section title="Default clip settings">
       <OptionsForm value={options} change={setOptions}/>

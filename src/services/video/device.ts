@@ -7,7 +7,7 @@ export const root = RNFS.DocumentDirectoryPath + '/clipai';
 export const work = (id: string) => root + '/' + id;
 export const temp = (id: string) => work(id) + '/temp';
 export const device = NativeModules.ClipDevice as {
-  narrate: (script: string, file: string, voice: string) => Promise<void>;
+  narrate: (script: string, file: string, voice: string, engine: 'Marmalade' | 'RHVoice') => Promise<void>;
   publish: (file: string, name: string) => Promise<string>;
   share: (uris: string[]) => Promise<void>;
   progress: (label: string, percent: number) => Promise<void>;

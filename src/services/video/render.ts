@@ -10,7 +10,7 @@ export function tempo(speed: number): string {
 }
 
 export function renderArgs(input: {
-  source: string; target: string; from: number; duration: number; hasAudio: boolean; audioTrack?: number; muteOriginalAudio?: boolean;
+  source: string; target: string; from: number; duration: number; hasAudio: boolean; audioTrack?: number; muteOriginalAudio?: boolean; framing?: Options['framing'];
   faceCenter?: number; voice?: string; voiceSpeed: number; captions?: string; fonts?: string; quality: Options['quality'];
 }) {
   const { source, target, from, duration, voice, voiceSpeed, captions, fonts, hasAudio, quality, faceCenter } = input;
@@ -18,14 +18,18 @@ export function renderArgs(input: {
   const endFade = (duration - 0.5).toFixed(3);
   const crop = faceCenter == null ? '' :
     "crop=w='min(iw,trunc(ih*0.7)*2)':h=ih:x='max(0,min(iw-ow,iw*" + faceCenter.toFixed(4) + "-ow/2))',";
-  const filter = [
-    '[0:V:0]fps=30,scale=trunc(iw*sar/2)*2:ih,setsar=1,split=2[background][foreground]',
+  const normalized = '[0:V:0]fps=30,scale=trunc(iw*sar/2)*2:ih,setsar=1';
+  const filter = input.framing === 'Center crop' ? [
+    normalized + ',scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920[framed]',
+  ] : [
+    normalized + ',split=2[background][foreground]',
     '[background]scale=216:384:force_original_aspect_ratio=increase:force_divisible_by=2,crop=216:384,boxblur=12:2,scale=1080:1920[blur]',
     '[foreground]' + crop + 'scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2[subject]',
-    '[blur][subject]overlay=(W-w)/2:(H-h)/2,setsar=1' +
-      (captions ? ",ass=filename='" + captions + "'" + (fonts ? ":fontsdir='" + fonts + "'" : '') : '') +
-      ',fade=t=in:d=0.5,fade=t=out:st=' + endFade + ':d=0.5[v]',
+    '[blur][subject]overlay=(W-w)/2:(H-h)/2[framed]',
   ];
+  filter.push('[framed]setsar=1' +
+    (captions ? ",ass=filename='" + captions + "'" + (fonts ? ":fontsdir='" + fonts + "'" : '') : '') +
+    ',fade=t=in:d=0.5,fade=t=out:st=' + endFade + ':d=0.5[v]');
 
   if (voice) {
     filter.push('[1:a:0]' + tempo(voiceSpeed) + ',aformat=channel_layouts=stereo,apad[narration]');
@@ -78,7 +82,7 @@ function wordGroups(words: Caption[]): Caption[][] {
   return groups;
 }
 
-export function subtitleFile(captions: Caption[], style: Options['subtitleStyle'], position: 'Lower' | 'Middle', duration: number, font = 'DejaVu Sans'): string {
+export function subtitleFile(captions: Caption[], style: Options['subtitleStyle'], position: 'Lower' | 'Middle', duration: number, font = 'DejaVu Sans', hook?: string): string {
   const groups = wordGroups(captions);
   const main = style === 'Yellow' ? '&H0037DFFF' : '&H00FFFFFF';
   const header = [
@@ -86,6 +90,7 @@ export function subtitleFile(captions: Caption[], style: Options['subtitleStyle'
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     'Style: Default,' + font + ',69,' + main + ',&H00FFFFFF,&H000A080B,&H800A080B,-1,0,0,0,100,100,0,0,1,5,2,2,85,85,' + (position === 'Middle' ? '700' : '345') + ',1',
+    'Style: Hook,' + font + ',62,&H00FFFFFF,&H00FFFFFF,&H00151228,&HB0151228,-1,0,0,0,100,100,0,0,3,12,0,8,95,95,230,1',
     '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
   ];
   const line = (from: number, to: number, text: string) =>
@@ -99,5 +104,7 @@ export function subtitleFile(captions: Caption[], style: Options['subtitleStyle'
     return group.map((word, active) => line(word.start, Math.min(end, group[active + 1]?.start ?? end),
       words.map((text, i) => i === active ? '{\\c&H0037DFFF&}' + text + '{\\r}' : text).join(' ')));
   });
-  return [...header, ...events.filter(Boolean), ''].join('\n');
+  const opening = hook?.trim() ? 'Dialogue: 1,' + stamp(0.2) + ',' + stamp(Math.min(duration, 3.6)) +
+    ',Hook,,0,0,0,,' + escapeAss(hook.slice(0, 90)) : '';
+  return [...header, opening, ...events.filter(Boolean), ''].filter(Boolean).join('\n') + '\n';
 }

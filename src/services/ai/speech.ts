@@ -118,7 +118,10 @@ const groqVoices = { Warm: 'hannah', Energetic: 'austin', Deep: 'troy', Bright: 
 export async function narrateSpeech(script: string, path: string, voice: Voice, keys: Credentials, signal?: AbortSignal) {
   const provider = keys.provider;
   checkPaused(signal);
-  if (provider === 'Local') return device.narrate(script, path, voice);
+  const preferred = keys.narrationEngine ?? 'Automatic';
+  if (preferred !== 'Automatic' || provider === 'Local') {
+    return device.narrate(script, path, voice, preferred === 'Marmalade' ? 'Marmalade' : 'RHVoice');
+  }
   const key = cloudKey(keys, provider);
   if (provider === 'Gemini') {
     const response = await postJson(googleEndpoint + 'gemini-3.8-flash-tts:generateContent', { 'x-goog-api-key': key }, {

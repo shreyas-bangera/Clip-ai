@@ -92,12 +92,14 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
   return result;
 }
 
-export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition' | 'muteOriginalAudio'>;
+export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition' | 'muteOriginalAudio' | 'framing'>;
 export async function renderClip(project: Project, moment: Moment, keys: Credentials, transcript: Transcript, update: Update, edit?: Edit, index = 0, total = 1, reuseVoice?: boolean, signal?: AbortSignal, rewrite = false): Promise<Clip> {
   checkPaused(signal);
   const duration = moment.end - moment.start;
+  const recap = edit ? Boolean((moment as Clip).recap) : Boolean(project.settings.recap);
   const options = { ...project.settings, ...edit, muteOriginalAudio: edit?.muteOriginalAudio ?? project.settings.muteOriginalAudio };
   const subtitlePosition = edit?.subtitlePosition ?? 'Lower';
+  const framing = edit ? (edit.framing ?? 'Fit with blur') : project.settings.framing ?? (recap ? 'Center crop' : 'Fit with blur');
   const shortName = project.name.replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 70) || 'Episode';
   const fileName = 'ClipAI_' + shortName + '_Clip' + String(moment.id).padStart(2, '0') + '_' + Math.round(duration) + 's.mp4';
   const directory = work(project.id);
@@ -108,7 +110,8 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
   const draft = scratch + '/render.mp4';
   const file = publishDir + '/' + fileName;
   const thumbnail = publishDir + '/thumbnail.jpg';
-  const voiceFile = directory + '/voice-v2-' + moment.id + '.wav';
+  const engine = keys.narrationEngine && keys.narrationEngine !== 'Automatic' ? keys.narrationEngine : keys.provider;
+  const voiceFile = directory + '/voice-v3-' + engine + '-' + moment.id + '.wav';
   const voiceDraft = scratch + '/voice.wav';
   const expandedVoice = scratch + '/expanded-voice.wav';
   const captionFile = scratch + '/captions.ass';
@@ -125,7 +128,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     const wide = project.width > project.height * 1.4;
     try {
       frames = await makeFrames(project.source, moment.start, moment.end, scratch, wide ? 3 : 1, signal);
-      if (wide) faceCenter = await device.faceCenter(frames.map(frame => frame.path));
+      if (wide && framing !== 'Center crop') faceCenter = await device.faceCenter(frames.map(frame => frame.path));
     } catch (error) {
       checkPaused(signal);
       console.warn('Could not sample the clip preview:', error);
@@ -195,7 +198,9 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     } else if (options.subtitles && lines.length) {
       captions = timedWords(lines);
     }
-    if (captions.length) await RNFS.writeFile(captionFile, subtitleFile(captions, options.subtitleStyle, subtitlePosition, duration, 'Roboto'));
+    const hook = recap ? moment.hook : undefined;
+    const hasOverlay = Boolean(captions.length || hook?.trim());
+    if (hasOverlay) await RNFS.writeFile(captionFile, subtitleFile(captions, options.subtitleStyle, subtitlePosition, duration, 'Roboto', hook));
     update(4, base + Math.round(share * 0.2), 'Narration prepared · ' + detail, {
       percent: options.narration ? completion(index + 1, total) : 'skipped',
     });
@@ -203,8 +208,8 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     // Android's Noto fonts include fallbacks for names and Hindi captions.
     await ffmpeg(renderArgs({
       source: project.source, target: draft, from: moment.start, duration, hasAudio: project.hasAudio, audioTrack: project.audioTrack, muteOriginalAudio: options.muteOriginalAudio,
-      faceCenter: faceCenter ?? undefined, voice, voiceSpeed, captions: captions.length ? captionFile : undefined,
-      fonts: captions.length ? await device.fonts() : undefined, quality: options.quality,
+      faceCenter: faceCenter ?? undefined, framing, voice, voiceSpeed, captions: hasOverlay ? captionFile : undefined,
+      fonts: hasOverlay ? await device.fonts() : undefined, quality: options.quality,
     }), ms => {
       const fraction = bound(ms / (duration * 1000), 0, 0.99);
       update(5, base + Math.round(share * (0.2 + 0.75 * fraction)), 'Rendering ' + detail, {percent: completion(index + fraction, total)});
@@ -215,7 +220,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     update(5, base + Math.round(share), 'Saved ' + detail, {
       percent: completion(index + 1, total), preview: {...preview, image: thumbnail},
     });
-    return { ...moment, script, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio,
+    return { ...moment, script, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio, recap, framing,
       snippet: captions.slice(0, 22).map(line => line.text).join(' ') || lines.slice(0, 2).map(line => line.text).join(' ') };
   } catch (error) {
     await remove(publishDir);

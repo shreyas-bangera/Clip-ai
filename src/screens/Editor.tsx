@@ -31,11 +31,15 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     const next = voiceOnly ? { ...clip, script: draft.script, voice: draft.voice } : draft;
     if (!next.title.trim() || !next.hook.trim()) { setError('Enter a title and hook.'); return; }
     if (project.settings.narration && !rewrite && !next.script.trim()) { setError('Enter a narration script.'); return; }
-    if (next.end - next.start < 29.99 || next.end - next.start > 60.01) { setError('The finished clip must be between 30 and 60 seconds.'); return; }
+    const maxLength = clip.recap ? 179 : 60;
+    if (next.end - next.start < 29.99 || next.end - next.start > maxLength + 0.01) {
+      setError('The finished clip must be between 30 and ' + maxLength + ' seconds.'); return;
+    }
     setBusy(rewrite ? 'rewrite' : voiceOnly ? 'voice' : 'clip');
     try { await studio.regenerate(project, clip, next, {
       voice: next.voice, subtitleStyle: next.subtitleStyle, subtitlePosition: next.subtitlePosition,
       muteOriginalAudio: next.muteOriginalAudio ?? project.settings.muteOriginalAudio ?? false,
+      framing: next.framing ?? (next.recap ? 'Center crop' : 'Fit with blur'),
     }, voiceOnly, rewrite); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(''); }
@@ -67,6 +71,9 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
         multiline maxLength={3000} style={[s.input, { minHeight: 115, textAlignVertical: 'top' }]}/></Section>
       <Section title="Narration voice"><Choices values={voices} selected={draft.voice} onSelect={voice => setDraft({ ...draft, voice })}/></Section>
     </>}
+    <Section title="9:16 framing"><Choices values={['Center crop', 'Fit with blur'] as const}
+      selected={draft.framing ?? (draft.recap ? 'Center crop' : 'Fit with blur')}
+      onSelect={framing => setDraft({...draft, framing})}/></Section>
     <Section title={'Trim · ' + time(draft.end - draft.start)}>
       {(['start', 'end'] as const).map(edge => <View key={edge} style={s.between}>
         <Text style={s.body}>{edge === 'start' ? 'Start' : 'End'} · {time(draft[edge])}</Text>

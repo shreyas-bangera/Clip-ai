@@ -11,11 +11,13 @@ export const momentTypes = {
   Suspense: 'An imminent discovery, risky decision, or tense wait with real stakes.',
 } as const;
 export type MomentType = keyof typeof momentTypes;
+export type Framing = 'Center crop' | 'Fit with blur';
+export type NarrationEngine = 'Automatic' | 'Marmalade' | 'RHVoice';
 export type Options = {
   count: number; length: number; style: string; voice: Voice; narration: boolean;
   language: 'English' | 'Hindi'; subtitles: boolean; subtitleStyle: SubtitleStyle;
   quality: 'High' | 'Medium' | 'Fast';
-  momentTypes?: MomentType[]; muteOriginalAudio?: boolean; reviewFrames?: boolean; sceneRequests?: string[];
+  momentTypes?: MomentType[]; muteOriginalAudio?: boolean; reviewFrames?: boolean; sceneRequests?: string[]; recap?: boolean; framing?: Framing;
 };
 export const defaults: Options = {
   count: 5, length: 45, style: 'Drama', voice: 'Warm', narration: true,
@@ -55,6 +57,7 @@ export type Credentials = {
   OpenAI?: string;
   Gemini?: string;
   transcription?: 'Provider' | 'Whisper';
+  narrationEngine?: NarrationEngine;
   groqModel?: string;
   openAIModel?: string;
   geminiModel?: string;
@@ -68,7 +71,7 @@ export type Moment = {
 };
 export type Clip = Moment & {
   file: string; thumbnail: string; voice: Voice; subtitleStyle: SubtitleStyle;
-  subtitlePosition: 'Lower' | 'Middle'; snippet: string; muteOriginalAudio?: boolean;
+  subtitlePosition: 'Lower' | 'Middle'; snippet: string; muteOriginalAudio?: boolean; recap?: boolean; framing?: Framing;
 };
 export type EpisodeContext = {
   title: string; season: number; number: number; showId?: number;

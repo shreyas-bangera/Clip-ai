@@ -12,16 +12,30 @@ export function MomentSearchOptions({value, change, showSceneRequests = true}: P
   const selectedTypes = value.momentTypes ?? [];
   const requests = value.sceneRequests ?? [];
   const requested = showSceneRequests ? sceneRequestsFor(value).length : 0;
+  const minLength = value.recap ? 90 : 30;
+  const maxLength = value.recap ? 179 : 60;
   return <View style={{gap: 18}}>
     {!requested && <Section title="Number of shorts">
       <Choices values={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]} selected={value.count} onSelect={count => change({ ...value, count })}/>
     </Section>}
+    <Section title="Format">
+      <Choices values={['Highlight', 'Story recap'] as const} selected={value.recap ? 'Story recap' : 'Highlight'}
+        onSelect={format => {
+          const recap = format === 'Story recap';
+          if (recap !== Boolean(value.recap)) change({...value, recap, length: recap ? 120 : 45,
+            framing: recap ? 'Center crop' : 'Fit with blur'});
+        }}/>
+    </Section>
+    <Section title="9:16 framing">
+      <Choices values={['Center crop', 'Fit with blur'] as const} selected={value.framing ?? 'Fit with blur'}
+        onSelect={framing => change({...value, framing})}/>
+    </Section>
     <Section title="Clip length">
-      <Choices values={[30, 45, 60]} selected={value.length} label={length => length + ' sec'} onSelect={length => change({ ...value, length })}/>
+      <Choices values={value.recap ? [90, 120, 150, 179] : [30, 45, 60]} selected={value.length} label={length => length + ' sec'} onSelect={length => change({ ...value, length })}/>
       <View style={s.between}>
-        <Button label="−1 sec" variant="outline" disabled={value.length <= 30} onPress={() => change({ ...value, length: value.length - 1 })}/>
+        <Button label="−1 sec" variant="outline" disabled={value.length <= minLength} onPress={() => change({ ...value, length: value.length - 1 })}/>
         <Text style={s.title} accessibilityLiveRegion="polite">{value.length} seconds</Text>
-        <Button label="+1 sec" variant="outline" disabled={value.length >= 60} onPress={() => change({ ...value, length: value.length + 1 })}/>
+        <Button label="+1 sec" variant="outline" disabled={value.length >= maxLength} onPress={() => change({ ...value, length: value.length + 1 })}/>
       </View>
     </Section>
     {!requested && <Section title="Moment types">
