@@ -4,6 +4,19 @@ import { initWhisper } from 'whisper.rn';
 import { providerModels, type Credentials, type Transcript } from '../../types';
 import { models } from '../models';
 
+export const cloudEndpoints = {
+  Groq: 'https://api.groq.com/openai/v1/',
+  OpenRouter: 'https://openrouter.ai/api/v1/',
+  OpenAI: 'https://api.openai.com/v1/',
+  Gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+};
+
+export function cloudKey(keys: Credentials, provider: keyof typeof cloudEndpoints) {
+  const key = keys[provider]?.trim();
+  if (!key) throw new Error('Save your ' + provider + ' API key in Settings.');
+  return key;
+}
+
 export class TemporaryError extends Error {}
 export async function request(url: string, init: RequestInit, attempts = 3): Promise<Response> {
   let failure = new TemporaryError('Connection interrupted. Reconnect and resume the project.');
@@ -51,15 +64,8 @@ export async function chat(keys: Credentials, instruction: string, input: string
       return result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     } finally { await ctx.release(); }
   }
-  const key = keys[keys.provider]?.trim();
-  if (!key) throw new Error('Save your ' + keys.provider + ' API key in Settings.');
-  const endpoints = {
-    Groq: 'https://api.groq.com/openai/v1/',
-    OpenRouter: 'https://openrouter.ai/api/v1/',
-    OpenAI: 'https://api.openai.com/v1/',
-    Gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-  };
-  const endpoint = endpoints[keys.provider];
+  const key = cloudKey(keys, keys.provider);
+  const endpoint = cloudEndpoints[keys.provider];
   const modelConfig = keys.provider === 'OpenRouter' ? undefined : providerModels[keys.provider];
   const model = modelConfig ? (keys[modelConfig.field] ?? modelConfig.defaultModel) : 'nvidia/nemotron-3-ultra-550b-a55b:free';
   const response = await request(endpoint + 'chat/completions', {

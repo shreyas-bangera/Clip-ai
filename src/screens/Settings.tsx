@@ -49,18 +49,18 @@ export function Settings() {
           <Choices values={Object.keys(modelLabels)} selected={keys[modelConfig.field] ?? modelConfig.defaultModel}
             label={model => modelLabels[model]} onSelect={model => setKeys({ ...keys, [modelConfig.field]: model })}/>
         </>}
-        <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives timestamped English dialogue and scene-change times. Pricing and usage limits depend on the provider.'}</Text>
+        <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives audio for transcription, scene data for analysis, and scripts for narration. Pricing and limits depend on the provider.'}</Text>
         <Button label="Save connection" disabled={!loaded || Boolean(busy)} onPress={() => perform('keys', () => saveCredentials(keys), 'Connection saved.')}/>
       </View>
     </Section>
     <Section title="Offline models">
-      <Text style={s.body}>Whisper translates episode dialogue into English. Download Qwen for local scene selection.</Text>
+      <Text style={s.body}>In Local mode, Whisper translates episode dialogue into English and Qwen selects scenes.</Text>
       {(['Whisper', 'Qwen'] as const).map(name => <Button key={name} label={installed[name] ? name + ' installed' : 'Download ' + name + ' · ' + bytes(models[name].size)}
         disabled={installed[name] || Boolean(busy) || !loaded} onPress={() => perform(name, async () => { await downloadModel(name, setFeedback); await refresh(); }, name + ' installed.')}/>)}
       {!!feedback && <Text accessibilityLiveRegion="polite" style={s.body}>{feedback}</Text>}
     </Section>
     <Section title="English narration">
-      <Text style={s.body}>Install RHVoice, open it, and download an English voice. ClipAI uses that voice offline.</Text>
+      <Text style={s.body}>For local narration, install RHVoice and download an English voice. Hosted providers use their own speech models.</Text>
       <Button label="Get RHVoice" onPress={() => perform('voice', () => Linking.openURL('https://f-droid.org/packages/com.github.olga_yakovleva.rhvoice.android/'), '')}/>
     </Section>
     <Section title="Default clip settings">

@@ -1,7 +1,8 @@
 import RNFS from 'react-native-fs';
 import type { Caption, Clip, Credentials, Moment, Project, Transcript } from '../types';
 import { bound } from '../utils/format';
-import { transcribe, TemporaryError } from './ai/providers';
+import { TemporaryError } from './ai/providers';
+import { narrateSpeech, transcribeSpeech } from './ai/speech';
 import { chooseMoments } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
 import { renderArgs, subtitleFile, timedWords, tempo } from './video/render';
@@ -30,14 +31,15 @@ const excerpt = (transcript: Caption[], start: number, end: number) =>
 const relative = (lines: Caption[], start: number, end: number): Caption[] =>
   excerpt(lines, start, end).map(item => ({ ...item, start: Math.max(0, item.start - start), end: Math.min(end, item.end) - start }));
 
-async function episodeTranscript(project: Project, update: Update): Promise<Transcript> {
+async function episodeTranscript(project: Project, keys: Credentials, update: Update): Promise<Transcript> {
   const result: Transcript = { segments: [], words: [] };
   if (!project.hasAudio) return result;
   const chunkLength = 90;
+  const cachePrefix = keys.provider === 'Local' ? '/english-transcript-' : '/english-transcript-' + keys.provider + '-';
   const chunks = Math.ceil(project.duration / chunkLength);
 
     for (let i = 0; i < chunks; i++) {
-      const cache = work(project.id) + '/english-transcript-' + i + '.json';
+      const cache = work(project.id) + cachePrefix + i + '.json';
       const start = i * chunkLength;
       let sample = await jsonRead<Transcript>(cache);
       if (!sample) {
@@ -46,7 +48,7 @@ async function episodeTranscript(project: Project, update: Update): Promise<Tran
         try {
           await ffmpeg(audioArgs(project, start, Math.min(project.duration - start, chunkLength), wav));
           update(1, Math.round(10 + i / chunks * 20), 'Speech part ' + (i + 1) + ' of ' + chunks);
-          sample = await transcribe(wav, percent => update(1, Math.round(3 + 27 * (i + percent / 100) / chunks),
+          sample = await transcribeSpeech(wav, keys, percent => update(1, Math.round(3 + 27 * (i + percent / 100) / chunks),
             'Translating speech · part ' + (i + 1) + '/' + chunks + ' · ' + percent + '%'));
           await jsonWrite(cache, sample);
         } finally { await remove(wav); }
@@ -102,7 +104,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
       update(4, base + Math.round(share * 0.08), detail);
       if (reuseVoice && await RNFS.exists(voiceFile)) voice = voiceFile;
       else {
-        await device.narrate(moment.script, voiceDraft, options.voice);
+        await narrateSpeech(moment.script, voiceDraft, options.voice, keys);
         voice = voiceDraft;
         newVoice = true;
       }
@@ -111,7 +113,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
       voiceSpeed = Math.max(1, voiceInfo.duration / (duration - 0.4));
       if (options.subtitles) {
         await ffmpeg(['-y', '-i', voice, '-af', tempo(voiceSpeed), '-t', String(duration), '-ar', '16000', '-ac', '1', aligned]);
-        const spoken = await transcribe(aligned);
+        const spoken = await transcribeSpeech(aligned, keys);
         captions = relative(spoken.words.length ? spoken.words : timedWords(spoken.segments), 0, duration);
         if (!captions.length) throw new Error('Could not align the narration to subtitles. Retry this clip.');
       }
@@ -156,7 +158,7 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   let moments = await jsonRead<Moment[]>(directory + '/english-moments.json');
   let transcript = await jsonRead<Transcript>(directory + '/english-full-transcript.json');
   if (!transcript) {
-    transcript = await episodeTranscript(project, update);
+    transcript = await episodeTranscript(project, keys, update);
     await jsonWrite(directory + '/english-full-transcript.json', transcript);
   }
   if (!moments) {

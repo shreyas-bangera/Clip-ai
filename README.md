@@ -7,9 +7,9 @@ ClipAI takes a video from Android Files or a public download link, selects times
 ## First run
 
 1. Install the APK on an Android phone. It is signed with a development certificate for sideloading. The bundled native libraries use 4 KB page alignment. Compatibility on devices that use a 16 KB page size depends on Android’s compatibility mode.
-2. Open **Settings → Offline models** and download multilingual Whisper (148 MB). For fully offline scene selection, also download Qwen2.5-1.5B (1.12 GB) and keep **Local** selected. Both downloads verify the model checksum.
-3. For English narration, use **Get RHVoice** in Settings, open RHVoice, and download an English voice.
-4. To use hosted scene selection, choose **Groq**, **OpenRouter**, **OpenAI**, or **Gemini** and enter that provider’s API key. Groq, OpenAI, and Gemini offer model choices. Tap **Save connection**. Hosted providers receive translated dialogue and scene-change times. Their free tiers have availability and rate limits.
+2. For **Local** processing, download multilingual Whisper and Qwen under **Settings → Offline models**. For local English narration, install RHVoice and download an English voice in it.
+3. For hosted processing, choose **Groq**, **OpenRouter**, **OpenAI**, or **Gemini** under **Settings → AI connections**, enter that provider’s key, then save. Groq, OpenAI, and Gemini offer model choices for scene selection and English scripts.
+4. Hosted processing sends the selected track’s audio chunks, scene data, and scripts to the selected provider. Gemini uses the selected model for audio translation as well as text. Speech synthesis uses a speech model from the selected API. Usage limits, pricing, and model access depend on the provider.
 5. Import an episode. For multiple audio tracks, select the original or dub you want. ClipAI starts with the file’s default track, or the first track if none is marked. Whisper detects speech language per 90-second section and translates into English. Rapid language switches can affect accuracy.
 6. Choose the number and length of shorts. With narration enabled, the captions follow the English recap. With narration off, captions show the translated scene dialogue. Export finished clips to **Movies/ClipAI**.
 
