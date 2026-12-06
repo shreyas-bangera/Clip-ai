@@ -9,7 +9,20 @@ export const defaults: Options = {
   count: 5, length: 45, style: 'Drama', voice: 'Warm', narration: true,
   language: 'English', subtitles: true, subtitleStyle: 'Karaoke', quality: 'Medium',
 };
-export type Credentials = { provider: 'Local' | 'Groq' | 'OpenRouter'; Groq: string; OpenRouter: string };
+export const groqModelLabels = {
+  'openai/gpt-oss-20b': 'GPT-OSS 20B',
+  'openai/gpt-oss-120b': 'GPT-OSS 120B',
+  'llama-3.1-8b-instant': 'Llama 3.1 8B',
+  'llama-3.3-70b-versatile': 'Llama 3.3 70B',
+} as const;
+export type GroqModel = keyof typeof groqModelLabels;
+export const defaultGroqModel: GroqModel = 'openai/gpt-oss-20b';
+export type Credentials = {
+  provider: 'Local' | 'Groq' | 'OpenRouter';
+  Groq: string;
+  OpenRouter: string;
+  groqModel?: GroqModel;
+};
 export type Caption = { start: number; end: number; text: string };
 export type Transcript = { segments: Caption[]; words: Caption[] };
 export type Moment = {

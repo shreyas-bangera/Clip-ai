@@ -1,7 +1,7 @@
 import RNFS from 'react-native-fs';
 import { initLlama } from 'llama.rn';
 import { initWhisper } from 'whisper.rn';
-import type { Credentials, Transcript } from '../../types';
+import { defaultGroqModel, type Credentials, type Transcript } from '../../types';
 import { models } from '../models';
 
 export class TemporaryError extends Error {}
@@ -57,7 +57,7 @@ export async function chat(keys: Credentials, instruction: string, input: string
   const endpoint = groq ? 'https://api.groq.com/openai/v1/' : 'https://openrouter.ai/api/v1/';
   const response = await request(endpoint + 'chat/completions', {
     method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
-    body: JSON.stringify({messages, model: groq ? 'openai/gpt-oss-20b' : 'nvidia/nemotron-3-ultra-550b-a55b:free', temperature: 0.2}),
+    body: JSON.stringify({messages, model: groq ? (keys.groqModel ?? defaultGroqModel) : 'nvidia/nemotron-3-ultra-550b-a55b:free', temperature: 0.2}),
   });
   const result = await response.json();
   if (!result.choices?.[0]?.message?.content) throw new Error(keys.provider + ' returned an empty response.');

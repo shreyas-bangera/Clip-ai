@@ -7,7 +7,7 @@ import { Button, c, Choices, Header, Page, s, Section } from '../components/ui';
 import { downloadModel, models } from '../services/models';
 import { getCredentials, preferences, saveCredentials, savePreferences, usedSpace } from '../services/project';
 import { useStudio } from '../store';
-import { defaults, type Credentials } from '../types';
+import { defaultGroqModel, defaults, groqModelLabels, type Credentials, type GroqModel } from '../types';
 import { bytes } from '../utils/format';
 
 export function Settings() {
@@ -41,6 +41,11 @@ export function Settings() {
         {keys.provider !== 'Local' && <TextInput accessibilityLabel={keys.provider + ' API key'} secureTextEntry autoCapitalize="none" autoCorrect={false}
           value={keys[keys.provider]} onChangeText={text => setKeys({ ...keys, [keys.provider]: text })}
           placeholder={keys.provider + ' API key'} placeholderTextColor={c.muted} style={s.input}/>}
+        {keys.provider === 'Groq' && <>
+          <Text style={s.title}>Groq model</Text>
+          <Choices values={Object.keys(groqModelLabels) as GroqModel[]} selected={keys.groqModel ?? defaultGroqModel}
+            label={model => groqModelLabels[model]} onSelect={groqModel => setKeys({ ...keys, groqModel })}/>
+        </>}
         <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives timestamped English dialogue and scene-change times. Free-tier quotas depend on the provider.'}</Text>
         <Button label="Save connection" disabled={!loaded || Boolean(busy)} onPress={() => perform('keys', () => saveCredentials(keys), 'Connection saved.')}/>
       </View>
