@@ -2,7 +2,7 @@
 
 ClipAI takes a video from Android Files or a public download link, selects timestamped scenes, and renders vertical shorts. The default is five 45-second clips with original English narration and burned-in karaoke captions. Each short can be previewed, edited, rendered again, saved to **Movies/ClipAI**, or shared through Android.
 
-[Download ClipAI 1.5.0 APK for Android ARM64](https://raw.githubusercontent.com/shreyas-bangera/Clip-ai/d81b2dcc11246c01d28441bf30a6888720c9e11d/ClipAI-v1.5.0.apk)
+[Download ClipAI 1.6.0 APK for Android ARM64](https://raw.githubusercontent.com/shreyas-bangera/Clip-ai/1ea3ee2d74fd0a9762f3a177dd1021e3363be5e0/ClipAI-v1.6.0.apk)
 
 ## First run
 
