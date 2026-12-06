@@ -5,7 +5,7 @@ import { checkPaused, ProcessingPaused } from './services/pause';
 import { progressDeadline } from './utils/format';
 import { deleteProject, getCredentials, listProjects, saveProject } from './services/project';
 import { device, remove, temp } from './services/video/device';
-import { loadTranscript, renderClip, runProject, type Edit, type Preview, type StepStatus } from './services/pipeline';
+import { hasSavedTranscript, loadTranscript, renderClip, runProject, type Edit, type Preview, type StepStatus } from './services/pipeline';
 
 type Progress = {
   stage: number; percent: number; detail: string; deadline?: number; startedAt?: number; previousMs?: number;
@@ -25,7 +25,7 @@ function stepProgress(previous: Progress | undefined, stage: number, status?: St
 type Store = {
   projects: Project[]; active?: string; progress?: Progress; error?: string; loaded: boolean;
   load: () => Promise<void>; put: (project: Project) => Promise<void>;
-  start: (project: Project, settings: Options) => Promise<void>;
+  start: (project: Project, settings: Options, findAgain?: boolean) => Promise<void>;
   pause: (projectId: string) => void;
   pausing?: boolean;
   regenerate: (project: Project, old: Clip, moment: Moment, edit: Edit, voiceOnly: boolean, rewrite?: boolean) => Promise<void>;
@@ -54,22 +54,33 @@ export const useStudio = create<Store>((set, get) => ({
     await saveProject(project);
     set(state => ({ projects: [project, ...state.projects.filter(p => p.id !== project.id)].sort((a, b) => b.created - a.created) }));
   },
-  start: async (project, settings) => {
+  start: async (project, settings, findAgain = false) => {
     if (get().active) { Alert.alert('ClipAI is busy', 'Wait for the current project to finish.'); return; }
     const controller = new AbortController();
     runningProject = controller;
     const since = Date.now();
+    let job = project;
     const processingMs = () => (project.processingMs ?? 0) + Math.max(0, Date.now() - since);
     set({ active: project.id, progress: { stage: 0, percent: 0, detail: 'Preparing the episode', startedAt: since, previousMs: project.processingMs ?? 0 } });
     let notified = -1;
     let lastUpdate = 0;
     try {
+      if (findAgain) {
+        if (!await hasSavedTranscript(project)) {
+          Alert.alert('Saved transcript unavailable', 'Finish transcribing this episode before finding new moments.');
+          return;
+        }
+        const firstClipId = project.clips.reduce((highest, clip) => Math.max(highest, clip.id), 0) + 1;
+        job = { ...project, settings, momentSearch: {id: String(since) + '-' + firstClipId, firstClipId},
+          status: 'paused', error: undefined };
+        await get().put(job);
+      }
       const keys = await getCredentials();
       await notificationPermission();
       checkPaused(controller.signal);
       await device.progress('Preparing the episode', 0);
-      await get().put({ ...project, settings, status: 'processing', error: undefined });
-      await runProject({ ...project, settings, status: 'processing', error: undefined }, keys, (stage, percent, detail, status) => {
+      await get().put({ ...job, settings, status: 'processing', error: undefined });
+      await runProject({ ...job, settings, status: 'processing', error: undefined }, keys, (stage, percent, detail, status) => {
         if (controller.signal.aborted) return;
         const now = Date.now();
         const previous = get().progress;
@@ -87,7 +98,7 @@ export const useStudio = create<Store>((set, get) => ({
         }
       }, value => get().put({ ...value, processingMs: processingMs() }), controller.signal);
     } catch (error) {
-      const latest = get().projects.find(p => p.id === project.id) ?? project;
+      const latest = get().projects.find(p => p.id === project.id) ?? job;
       const message = controller.signal.aborted ? new ProcessingPaused().message : error instanceof Error ? error.message : String(error);
       await get().put({ ...latest, settings, processingMs: processingMs(), status: 'paused', error: message }).catch(() => Alert.alert('Project paused', message));
     } finally {

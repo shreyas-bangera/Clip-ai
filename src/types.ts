@@ -74,4 +74,5 @@ export type Project = {
   settings: Options; status: 'processing' | 'paused' | 'ready'; clips: Clip[];
   error?: string;
   processingMs?: number;
+  momentSearch?: {id: string; firstClipId: number};
 };

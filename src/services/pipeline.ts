@@ -221,9 +221,18 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
   }
 }
 
+const transcriptPath = (project: Pick<Project, 'id'>) => work(project.id) + '/english-full-transcript.json';
+
+async function readSavedTranscript(project: Pick<Project, 'id'>) {
+  const saved = await jsonRead<Transcript>(transcriptPath(project));
+  return Array.isArray(saved?.segments) && Array.isArray(saved?.words) ? saved : undefined;
+}
+
+export const hasSavedTranscript = async (project: Pick<Project, 'id' | 'source'>) =>
+  await RNFS.exists(project.source) && Boolean(await readSavedTranscript(project));
+
 export async function loadTranscript(project: Project): Promise<Transcript> {
-  const path = work(project.id) + '/english-full-transcript.json';
-  return (await jsonRead<Transcript>(path)) ?? { segments: [], words: [] };
+  return (await readSavedTranscript(project)) ?? { segments: [], words: [] };
 }
 
 export async function runProject(project: Project, keys: Credentials, update: Update, checkpoint: (value: Project) => Promise<void>, signal?: AbortSignal) {
@@ -231,16 +240,20 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   const directory = work(project.id);
   const scratch = temp(project.id);
   await RNFS.mkdir(scratch);
-  const remaining = Math.max(1, project.settings.count - project.clips.length);
+  const firstClipId = project.momentSearch?.firstClipId ?? 1;
+  const completedInSearch = project.clips.filter(clip => clip.id >= firstClipId).length;
+  const remaining = Math.max(1, project.settings.count - completedInSearch);
   const space = await RNFS.getFSInfo();
   if (space.freeSpace < Math.max(300 * 1024 ** 2, remaining * project.settings.length * 1.25 * 1024 ** 2)) {
     throw new Error('Free up storage before creating shorts.');
   }
-  let moments = await jsonRead<Moment[]>(directory + '/english-moments.json');
-  let transcript = await jsonRead<Transcript>(directory + '/english-full-transcript.json');
+  const momentsPath = directory + '/english-moments' + (project.momentSearch ? '-' + project.momentSearch.id : '') + '.json';
+  let moments = await jsonRead<Moment[]>(momentsPath);
+  let transcript = await readSavedTranscript(project);
   if (!transcript) {
+    if (project.momentSearch) throw new Error('The saved transcript is unavailable. Import the episode again to create a transcript.');
     transcript = await episodeTranscript(project, keys, update, signal);
-    await jsonWrite(directory + '/english-full-transcript.json', transcript);
+    await jsonWrite(transcriptPath(project), transcript);
   }
   checkPaused(signal);
   update(0, 30, 'Audio extraction complete', {percent: project.hasAudio ? 100 : 'skipped'});
@@ -284,7 +297,8 @@ export async function runProject(project: Project, keys: Credentials, update: Up
         update(2, 53, withFrames ? 'Checking scene frames and transcript with Gemini' : 'Refining scripts from the scene transcripts',
           {percent: 90, waiting: keys.provider !== 'Local'}), reviewFrames ? loadFrames : undefined, signal);
     }
-    await jsonWrite(directory + '/english-moments.json', moments);
+    moments = moments.map((moment, index) => ({ ...moment, id: firstClipId + index }));
+    await jsonWrite(momentsPath, moments);
   }
   update(2, 55, 'Key moments selected', {percent: 100});
   const failures: string[] = [];
