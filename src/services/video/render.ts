@@ -1,5 +1,9 @@
 import type { Caption, Options } from '../../types';
 
+export function narrationSpeed(voiceSeconds: number, clipSeconds: number) {
+  return Math.max(0.84, voiceSeconds / Math.max(0.1, clipSeconds - 0.4));
+}
+
 export function tempo(speed: number): string {
   if (speed <= 2) return 'atempo=' + speed.toFixed(5);
   return 'atempo=2,' + tempo(speed / 2);

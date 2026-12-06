@@ -121,7 +121,7 @@ export async function narrateSpeech(script: string, path: string, voice: Voice, 
   const key = cloudKey(keys, provider);
   if (provider === 'Gemini') {
     const response = await postJson(googleEndpoint + 'gemini-3.8-flash-tts:generateContent', { 'x-goog-api-key': key }, {
-      contents: [{ parts: [{ text: 'Read the following English narration aloud exactly as written.\n\n' + script }] }],
+      contents: [{ parts: [{ text: script }] }],
       generationConfig: { responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: geminiVoices[voice] } } } },
     }, signal);

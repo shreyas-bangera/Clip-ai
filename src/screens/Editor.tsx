@@ -26,17 +26,17 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     setDraft({ ...draft, [edge]: value });
   }
 
-  async function save(voiceOnly: boolean) {
+  async function save(voiceOnly: boolean, rewrite = false) {
     setError('');
     const next = voiceOnly ? { ...clip, script: draft.script, voice: draft.voice } : draft;
     if (!next.title.trim() || !next.hook.trim()) { setError('Enter a title and hook.'); return; }
-    if (project.settings.narration && !next.script.trim()) { setError('Enter a narration script.'); return; }
+    if (project.settings.narration && !rewrite && !next.script.trim()) { setError('Enter a narration script.'); return; }
     if (next.end - next.start < 29.99 || next.end - next.start > 60.01) { setError('The finished clip must be between 30 and 60 seconds.'); return; }
-    setBusy(voiceOnly ? 'voice' : 'clip');
+    setBusy(rewrite ? 'rewrite' : voiceOnly ? 'voice' : 'clip');
     try { await studio.regenerate(project, clip, next, {
       voice: next.voice, subtitleStyle: next.subtitleStyle, subtitlePosition: next.subtitlePosition,
       muteOriginalAudio: next.muteOriginalAudio ?? project.settings.muteOriginalAudio ?? false,
-    }, voiceOnly); }
+    }, voiceOnly, rewrite); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(''); }
   }
@@ -84,6 +84,8 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     {studio.progress && busy && <Text style={s.body}>{studio.progress.detail} · {studio.progress.percent}%</Text>}
     <Button label="Regenerate clip" icon="refresh" busy={busy === 'clip'} disabled={Boolean(studio.active)} onPress={() => save(false)}/>
     {project.settings.narration && <Button label="Regenerate voice only" icon="waveform" variant="outline" busy={busy === 'voice'} disabled={Boolean(studio.active)} onPress={() => save(true)}/>}
+    {project.settings.narration && <Button label="Rewrite and regenerate narration" icon="refresh" variant="outline"
+      busy={busy === 'rewrite'} disabled={Boolean(studio.active)} onPress={() => save(true, true)}/>}
     <Button label="Export short" icon="download-outline" variant="outline" disabled={Boolean(busy)} onPress={() => navigation.navigate('Export', { id: project.id, clip: clip.id })}/>
   </Page>;
 }

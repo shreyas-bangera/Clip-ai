@@ -4,9 +4,10 @@ import { bound } from '../utils/format';
 import { openLocalTranscriber, TemporaryError } from './ai/providers';
 import { narrateSpeech, transcribeSpeech, usesLocalWhisper } from './ai/speech';
 import { checkPaused } from './pause';
+import { countWords, narrationWords, rewriteNarration } from './ai/narration';
 import { chooseMoments, refineMomentScripts } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
-import { renderArgs, subtitleFile, timedWords, tempo } from './video/render';
+import { narrationSpeed, renderArgs, subtitleFile, timedWords, tempo } from './video/render';
 
 export const steps = [
   'Extracting audio', 'Transcribing dialogue', 'Analysing key moments', 'Preparing clips',
@@ -88,7 +89,7 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
 }
 
 export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition' | 'muteOriginalAudio'>;
-export async function renderClip(project: Project, moment: Moment, keys: Credentials, transcript: Transcript, update: Update, edit?: Edit, index = 0, total = 1, reuseVoice?: boolean, signal?: AbortSignal): Promise<Clip> {
+export async function renderClip(project: Project, moment: Moment, keys: Credentials, transcript: Transcript, update: Update, edit?: Edit, index = 0, total = 1, reuseVoice?: boolean, signal?: AbortSignal, rewrite = false): Promise<Clip> {
   checkPaused(signal);
   const duration = moment.end - moment.start;
   const options = { ...project.settings, ...edit, muteOriginalAudio: edit?.muteOriginalAudio ?? project.settings.muteOriginalAudio };
@@ -103,8 +104,9 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
   const draft = scratch + '/render.mp4';
   const file = publishDir + '/' + fileName;
   const thumbnail = publishDir + '/thumbnail.jpg';
-  const voiceFile = directory + '/voice-' + moment.id + '.wav';
+  const voiceFile = directory + '/voice-v2-' + moment.id + '.wav';
   const voiceDraft = scratch + '/voice.wav';
+  const expandedVoice = scratch + '/expanded-voice.wav';
   const captionFile = scratch + '/captions.ass';
   const aligned = scratch + '/speech.wav';
   const base = Math.round(55 + 43 * index / total);
@@ -129,22 +131,54 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     });
     let voice: string | undefined;
     let voiceSpeed = 1;
+    let script = moment.script;
     let captions: Caption[] = [];
     const lines = relative(transcript.segments, moment.start, moment.end);
     if (options.narration) {
       update(4, base + Math.round(share * 0.08), 'Generating English narration · ' + detail, {
         percent: completion(index, total), waiting: keys.provider !== 'Local',
       });
-      if (reuseVoice && await RNFS.exists(voiceFile)) voice = voiceFile;
+      if (rewrite) {
+        update(4, base + Math.round(share * 0.08), 'Rewriting narration for the full clip · ' + detail, {
+          percent: completion(index, total), waiting: keys.provider !== 'Local',
+        });
+        script = await rewriteNarration(keys, moment, lines, narrationWords(duration), signal);
+      }
+      if (reuseVoice && !rewrite && await RNFS.exists(voiceFile)) voice = voiceFile;
       else {
-        await narrateSpeech(moment.script, voiceDraft, options.voice, keys, signal);
+        await narrateSpeech(script, voiceDraft, options.voice, keys, signal);
         checkPaused(signal);
         voice = voiceDraft;
         newVoice = true;
       }
-      const voiceInfo = await probe(voice);
+      let voiceInfo = await probe(voice);
       if (!Number.isFinite(voiceInfo.duration) || voiceInfo.duration <= 0) throw new Error('Narration audio could not be read.');
-      voiceSpeed = Math.max(1, voiceInfo.duration / (duration - 0.4));
+      if ((!edit || rewrite) && voiceInfo.duration < (duration - 0.4) * 0.78 && lines.length) {
+        update(4, base + Math.round(share * 0.1), 'Fitting narration to the scene · ' + detail, {
+          percent: completion(index + 0.25, total), waiting: keys.provider !== 'Local',
+        });
+        try {
+          const words = countWords(script);
+          const target = bound(Math.round(words / voiceInfo.duration * duration * 0.96), narrationWords(duration), Math.round(duration * 3));
+          const expanded = await rewriteNarration(keys, {...moment, script}, lines, target, signal);
+          if (countWords(expanded) > words) {
+            await narrateSpeech(expanded, expandedVoice, options.voice, keys, signal);
+            checkPaused(signal);
+            const expandedInfo = await probe(expandedVoice);
+            if (Number.isFinite(expandedInfo.duration) && expandedInfo.duration > voiceInfo.duration &&
+                expandedInfo.duration <= duration * 1.25) {
+              script = expanded;
+              voice = expandedVoice;
+              voiceInfo = expandedInfo;
+              newVoice = true;
+            }
+          }
+        } catch (error) {
+          checkPaused(signal);
+          console.warn('Could not lengthen this narration:', error);
+        }
+      }
+      voiceSpeed = narrationSpeed(voiceInfo.duration, duration);
       if (options.subtitles) {
         await ffmpeg(['-y', '-i', voice, '-af', tempo(voiceSpeed), '-t', String(duration), '-ar', '16000', '-ac', '1', aligned], undefined, undefined, signal);
         update(4, base + Math.round(share * 0.12), 'Timing narration captions · ' + detail, {
@@ -173,17 +207,17 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     }, undefined, signal);
     await ffmpeg(['-y', '-ss', String(duration / 2), '-i', draft, '-frames:v', '1', '-threads', '1', thumbnail], undefined, undefined, signal);
     await RNFS.moveFile(draft, file);
-    if (newVoice) await RNFS.moveFile(voiceDraft, voiceFile);
+    if (newVoice && voice) await RNFS.moveFile(voice, voiceFile);
     update(5, base + Math.round(share), 'Saved ' + detail, {
       percent: completion(index + 1, total), preview: {...preview, image: thumbnail},
     });
-    return { ...moment, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio,
+    return { ...moment, script, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio,
       snippet: captions.slice(0, 22).map(line => line.text).join(' ') || lines.slice(0, 2).map(line => line.text).join(' ') };
   } catch (error) {
     await remove(publishDir);
     throw error;
   } finally {
-    await Promise.all([draft, voiceDraft, captionFile, aligned, ...frames.map(frame => frame.path)].map(remove));
+    await Promise.all([draft, voiceDraft, expandedVoice, captionFile, aligned, ...frames.map(frame => frame.path)].map(remove));
   }
 }
 

@@ -2,6 +2,7 @@ import { momentTypes, type Caption, type Credentials, type Moment, type MomentTy
 import { checkPaused } from '../pause';
 import { bound } from '../../utils/format';
 import { chat, reviewGeminiScenes, TemporaryError } from './providers';
+import { narrationWords } from './narration';
 
 const schema = '{"clips":[{"id":1,"title":"","start_time":0,"end_time":45,"duration":45,"virality_score":0,"hook":"","reason":"","narration_script":"","keywords":[],"moment_types":[],"evidence_time":0,"evidence":""}]}';
 const overlaps = (a: Moment, b: Moment) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start)) / Math.min(a.end - a.start, b.end - b.start);
@@ -105,7 +106,8 @@ export async function chooseMoments(
     'For each clip give an in-window evidence_time and a specific detail from the transcript supporting the classification. Infer subtext cautiously, and mention visual actions only when the available evidence supports them. ' +
     'Write a concise title and hook in English. ' +
     (options.narration ? 'First summarize the selected dialogue into setup, turning point and payoff, then write an English voice-over recap of about ' +
-      Math.round(options.length * 1.65) + ' words. Use short conversational lines, open on the contradiction, and end on a sharp payoff. ' +
+      narrationWords(options.length) + ' words. Follow the whole clip in source order. Cover what happens near the opening, middle, and end, and save the payoff for the last lines. ' +
+      'Use short conversational lines. Include only spoken text in the script, with no instructions or labels. ' +
       'Style example for jealousy: “He kept saying they were just friends. Then another guy sat next to her. Suddenly, he had somewhere else to be. Yeah, sure. Just friends.” ' +
       'Adapt the style to the actual scene. Do not reuse the example details or invent gestures, dialogue, relationships or outcomes. ' : 'Set narration_script to an empty string. ') +
     'Return only JSON matching ' + schema;
@@ -188,6 +190,7 @@ export async function refineMomentScripts(keys: Credentials, selected: Moment[],
     for (const [index, moment] of batch.entries()) {
       scenes.push({
         id: moment.id, title: moment.title, types: moment.types, hook: moment.hook, script: moment.script,
+        durationSeconds: moment.end - moment.start, targetWords: narrationWords(moment.end - moment.start),
         dialogue: segments.filter(segment => segment.start < moment.end && segment.end > moment.start)
           .map(segment => ({at: segment.start, text: segment.text})),
         frames: loadFrames && start + index < 5 ? await loadFrames(moment) : [],
@@ -200,7 +203,7 @@ export async function refineMomentScripts(keys: Credentials, selected: Moment[],
       'Keep each scene, type and ID. ' +
       (narration ? 'Summarize the actual dialogue into setup, turning point and payoff before writing. Start with the strongest contradiction or question. ' +
         'Use short conversational lines. End on a sharp payoff in the tone of “Yeah, sure. Just friends.” when the scene calls for it. ' +
-        'Do not repeat the example or invent details. Keep each script about the original length. ' : 'Set script to an empty string. ') +
+        'Follow every clip in source order through its ending. Aim for its target word count. Use only spoken text, and avoid repeating the example or inventing details. ' : 'Set script to an empty string. ') +
       'Return only JSON {"clips":[{"id":1,"title":"","hook":"","reason":"","script":""}]}.';
     try {
       const raw = withFrames ? await reviewGeminiScenes(keys, instruction, scenes, signal) :

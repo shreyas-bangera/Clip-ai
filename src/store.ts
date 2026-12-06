@@ -28,7 +28,7 @@ type Store = {
   start: (project: Project, settings: Options) => Promise<void>;
   pause: (projectId: string) => void;
   pausing?: boolean;
-  regenerate: (project: Project, old: Clip, moment: Moment, edit: Edit, voiceOnly: boolean) => Promise<void>;
+  regenerate: (project: Project, old: Clip, moment: Moment, edit: Edit, voiceOnly: boolean, rewrite?: boolean) => Promise<void>;
   destroy: (project: Project) => Promise<void>; clearTemp: () => Promise<void>;
 };
 
@@ -102,7 +102,7 @@ export const useStudio = create<Store>((set, get) => ({
     set({ pausing: true, progress: { ...state.progress, detail: 'Pausing processing…', waiting: true, deadline: undefined } });
     runningProject.abort();
   },
-  regenerate: async (project, old, moment, edit, voiceOnly) => {
+  regenerate: async (project, old, moment, edit, voiceOnly, rewrite) => {
     if (get().active) throw new Error('Wait for the current project to finish processing.');
     set({ active: project.id, progress: { stage: 3, percent: 0, detail: 'Preparing clip' } });
     try {
@@ -112,7 +112,7 @@ export const useStudio = create<Store>((set, get) => ({
       const reuseVoice = !voiceOnly && old.script === moment.script && old.voice === edit.voice;
       const updated = await renderClip(project, moment, keys, await loadTranscript(project), (stage, percent, detail, status) => {
         set({ progress: { stage, percent, detail, ...stepProgress(get().progress, stage, status) } });
-      }, edit, 0, 1, reuseVoice);
+      }, edit, 0, 1, reuseVoice, undefined, rewrite);
       await get().put({ ...project, clips: project.clips.map(clip => clip.id === updated.id ? updated : clip) });
       await remove(old.file.slice(0, old.file.lastIndexOf('/'))).catch(() => {});
     } finally {
