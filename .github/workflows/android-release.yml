@@ -1,0 +1,91 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main, 'ccr-*']
+    paths-ignore: ['README.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space for native builds
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/2* /opt/ghc /usr/local/.ghcup /usr/share/swift && df -h /
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-33" "platforms;android-35" \
+            "build-tools;34.0.0" "build-tools;35.0.0" \
+            "ndk;26.1.10909125" "cmake;3.22.1" > /dev/null
+
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts
+          node scripts/patch-whisper-android.cjs
+          bash scripts/setup-ffmpeg.sh
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -PreactNativeArchitectures=arm64-v8a,x86_64 \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
+
+      - name: Name the APK
+        id: apk
+        run: |
+          version=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' android/app/build.gradle)
+          file="ClipAI-v$version.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$file"
+          sha256sum "$file" | tee "$file.sha256"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.file }}
+          path: ${{ steps.apk.outputs.file }}
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.apk.outputs.version }}
+          FILE: ${{ steps.apk.outputs.file }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "$FILE" "$FILE.sha256" --clobber
+          else
+            gh release create "$tag" "$FILE" "$FILE.sha256" --target "$GITHUB_SHA" \
+              --title "ClipAI $VERSION" \
+              --notes "Android APK for ARM64 and x86_64, signed with the development certificate for sideloading. Built from $GITHUB_SHA."
+          fi
