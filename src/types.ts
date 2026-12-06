@@ -1,28 +1,56 @@
 export type SubtitleStyle = 'Karaoke' | 'White' | 'Yellow';
-export type Voice = 'Warm' | 'Energetic' | 'Deep' | 'Bright';
+export type Voice = 'Cute' | 'Warm' | 'Energetic' | 'Deep' | 'Bright';
 export const momentTypes = {
   Romance: 'A confession, romantic tension, attraction, or an affectionate turning point.',
+  Flirting: 'Teasing, playful banter, lingering eye contact, or someone getting flustered by the other person.',
+  'Kiss / Skinship': 'A kiss, near-kiss, back hug, hand-holding, or a sudden close moment that changes the mood.',
   Jealousy: 'A shift in behavior when a rival gets attention, including silence, awkward deflection, or a guarded reaction.',
+  'Love triangle': 'A second lead, rival, or ex complicating the relationship, or someone choosing between two people.',
+  Protective: 'Someone stepping in, rescuing, defending, or quietly taking care of the person they like.',
   Funny: 'A joke, awkward misunderstanding, comic reaction, or reversal with a clear payoff.',
+  'Awkward / Cringe': 'Embarrassment, a secret almost exposed, a wrong assumption, or a reaction the character cannot hide.',
   Emotional: 'Vulnerability, grief, regret, heartbreak, or a meaningful relief.',
   Heartwarming: 'A small act of care, reconciliation, support, or a reunion.',
+  'Friendship / Family': 'Loyalty between friends, siblings, or parents, including teasing, sacrifice, or support.',
+  Badass: 'A character standing up for themselves, a comeback line, a power move, or a satisfying win.',
   Conflict: 'A confrontation, betrayal, rivalry, or escalating argument.',
   'Plot twist': 'A reveal that changes what the audience understands.',
   Suspense: 'An imminent discovery, risky decision, or tense wait with real stakes.',
+  Cliffhanger: 'An unresolved ending beat, a shocking last line, or a moment that makes viewers need the next scene.',
 } as const;
 export type MomentType = keyof typeof momentTypes;
 export type Framing = 'Center crop' | 'Fit with blur';
-export type NarrationEngine = 'Automatic' | 'Marmalade' | 'RHVoice';
+export type NarrationEngine = 'Automatic' | 'Gemini' | 'Groq' | 'Marmalade' | 'RHVoice';
+/** The visual and caption treatment of a short. Auto picks one from the moment types. */
+export type EditStyle = 'Auto' | 'Romantic' | 'Funny' | 'Dramatic' | 'Clean';
+export type Look = Exclude<EditStyle, 'Auto'>;
+/** The personality of the narration script. */
+export type NarrationTone = 'Auto' | 'Cute' | 'Bestie' | 'Dramatic' | 'Calm';
+const romanticTypes: readonly MomentType[] = ['Romance', 'Flirting', 'Kiss / Skinship', 'Heartwarming', 'Protective'];
+const funnyTypes: readonly MomentType[] = ['Funny', 'Awkward / Cringe', 'Jealousy'];
+const dramaticTypes: readonly MomentType[] = ['Conflict', 'Plot twist', 'Suspense', 'Cliffhanger', 'Badass', 'Love triangle', 'Emotional'];
+export function resolveLook(style: EditStyle | undefined, types: readonly MomentType[] = []): Look {
+  if (style && style !== 'Auto') return style;
+  // The first listed type is the model's primary label, so it decides ties.
+  for (const type of types) {
+    if (romanticTypes.includes(type)) return 'Romantic';
+    if (funnyTypes.includes(type)) return 'Funny';
+    if (dramaticTypes.includes(type)) return 'Dramatic';
+  }
+  return 'Clean';
+}
 export type Options = {
   count: number; length: number; style: string; voice: Voice; narration: boolean;
   language: 'English' | 'Hindi'; subtitles: boolean; subtitleStyle: SubtitleStyle;
   quality: 'High' | 'Medium' | 'Fast';
   momentTypes?: MomentType[]; muteOriginalAudio?: boolean; reviewFrames?: boolean; sceneRequests?: string[]; recap?: boolean; framing?: Framing;
+  editStyle?: EditStyle; tone?: NarrationTone; hookOverlay?: boolean;
 };
 export const defaults: Options = {
-  count: 5, length: 45, style: 'Drama', voice: 'Warm', narration: true,
+  count: 5, length: 45, style: 'Drama', voice: 'Cute', narration: true,
   language: 'English', subtitles: true, subtitleStyle: 'Karaoke', quality: 'Medium',
   momentTypes: [], muteOriginalAudio: false, reviewFrames: false,
+  framing: 'Center crop', editStyle: 'Auto', tone: 'Cute', hookOverlay: true,
 };
 export const sceneRequestsFor = (options: Options) => (options.sceneRequests ?? []).map(value => value.trim()).filter(Boolean);
 export const targetShortCount = (options: Options) => sceneRequestsFor(options).length || options.count;
@@ -72,6 +100,7 @@ export type Moment = {
 export type Clip = Moment & {
   file: string; thumbnail: string; voice: Voice; subtitleStyle: SubtitleStyle;
   subtitlePosition: 'Lower' | 'Middle'; snippet: string; muteOriginalAudio?: boolean; recap?: boolean; framing?: Framing;
+  editStyle?: Look;
 };
 export type EpisodeContext = {
   title: string; season: number; number: number; showId?: number;
@@ -88,4 +117,6 @@ export type Project = {
   processingMs?: number;
   episode?: EpisodeContext;
   momentSearch?: {id: string; firstClipId: number};
+  /** IDs of shorts the user deleted, so resuming never renders them again and new IDs never reuse them. */
+  removedClipIds?: number[];
 };

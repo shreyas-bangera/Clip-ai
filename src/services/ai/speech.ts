@@ -2,6 +2,8 @@ import RNFS from 'react-native-fs';
 import { providerModels, type Caption, type Credentials, type Transcript, type Voice } from '../../types';
 import { checkPaused } from '../pause';
 import { device, ffmpeg, remove } from '../video/device';
+import { pool } from '../../utils/format';
+import { speakable } from './narration';
 import { cloudEndpoints, cloudKey, request, transcribe as transcribeLocally, type openLocalTranscriber } from './providers';
 
 const googleEndpoint = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -111,61 +113,89 @@ async function writeAudio(response: Response, path: string) {
   } finally { blob.close?.(); }
 }
 
-const geminiVoices = { Warm: 'Kore', Energetic: 'Puck', Deep: 'Charon', Bright: 'Aoede' };
-const openAIVoices = { Warm: 'nova', Energetic: 'shimmer', Deep: 'onyx', Bright: 'alloy' };
-const groqVoices = { Warm: 'hannah', Energetic: 'austin', Deep: 'troy', Bright: 'hannah' };
+// Matched to Gemini's published voice characters: Leda is youthful, Sulafat warm, Puck upbeat, Charon informative, Zephyr bright.
+const geminiVoices: Record<Voice, string> = { Cute: 'Leda', Warm: 'Sulafat', Energetic: 'Puck', Deep: 'Charon', Bright: 'Zephyr' };
+const openAIVoices: Record<Voice, string> = { Cute: 'coral', Warm: 'nova', Energetic: 'shimmer', Deep: 'onyx', Bright: 'alloy' };
+const groqVoices: Record<Voice, string> = { Cute: 'diana', Warm: 'hannah', Energetic: 'austin', Deep: 'troy', Bright: 'autumn' };
+const deliveries: Record<Voice, string> = {
+  Cute: 'Speak like a sweet, cheerful friend gushing about a favorite K-drama scene. Smile in the voice, sound playful and affectionate, with natural pauses.',
+  Warm: 'Speak like a warm, friendly storyteller with relaxed, natural pacing.',
+  Energetic: 'Speak with upbeat energy and lively, punchy pacing, like a fun short-video host.',
+  Deep: 'Speak in a calm, low, cinematic trailer voice with deliberate pauses.',
+  Bright: 'Speak clearly and brightly with a light, positive tone.',
+};
+
+/** Splits a script into requests of at most `max` characters, breaking between sentences where possible. */
+export function speechChunks(script: string, max = 199) {
+  const sentences = script.trim().replace(/\s+/g, ' ').match(/[^.!?…]+(?:[.!?…]+["')\]]*|$)\s*/gu) ?? [];
+  const chunks: string[] = [];
+  let current = '';
+  for (const sentence of sentences.flatMap(part => part.length <= max ? [part] : part.match(new RegExp('.{1,' + max + '}(?: |$)|.{1,' + max + '}', 'gu')) ?? [])) {
+    if (current && (current + sentence).trim().length > max) { chunks.push(current.trim()); current = ''; }
+    current += sentence;
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks;
+}
+
+async function geminiSpeech(script: string, path: string, voice: Voice, key: string, signal?: AbortSignal) {
+  const response = await postJson(googleEndpoint + 'gemini-3.8-flash-tts:generateContent', { 'x-goog-api-key': key }, {
+    contents: [{ parts: [{ text: script }] }],
+    generationConfig: { responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: geminiVoices[voice] } } } },
+  }, signal);
+  const data = await response.json();
+  const audio = data.candidates?.[0]?.content?.parts?.find((part: { inlineData?: { data?: string } }) => part.inlineData?.data)?.inlineData;
+  if (!audio?.data) throw new Error('Gemini did not return narration audio.');
+  const pcm = path + '.pcm';
+  const sampleRate = audio.mimeType?.match(/rate=(\d+)/i)?.[1] ?? '24000';
+  try {
+    await RNFS.writeFile(pcm, audio.data, 'base64');
+    await ffmpeg(['-y', '-f', 's16le', '-ar', sampleRate, '-ac', '1', '-i', pcm, path], undefined, undefined, signal);
+  } finally { await remove(pcm); }
+}
+
+async function groqSpeech(script: string, path: string, voice: Voice, key: string, signal?: AbortSignal) {
+  // Orpheus accepts fewer than 200 characters per request, so whole sentences are sent in parallel and joined.
+  const chunks = speechChunks(script);
+  if (!chunks.length) throw new Error('The narration script is empty.');
+  const parts = chunks.map((_, index) => chunks.length === 1 ? path : path + '.' + index + '.wav');
+  try {
+    await pool(chunks, 3, async (chunk, index) => {
+      const response = await postJson(cloudEndpoints.Groq + 'audio/speech', { Authorization: 'Bearer ' + key }, {
+        model: 'canopylabs/orpheus-v1-english', input: chunk, voice: groqVoices[voice], response_format: 'wav',
+      }, signal);
+      await writeAudio(response, parts[index]);
+    });
+    if (parts.length > 1) {
+      const streams = parts.map((_, index) => '[' + index + ':a]').join('');
+      await ffmpeg(['-y', ...parts.flatMap(part => ['-i', part]), '-filter_complex',
+        streams + 'concat=n=' + parts.length + ':v=0:a=1', path], undefined, undefined, signal);
+    }
+  } finally {
+    if (parts.length > 1) await Promise.all(parts.map(remove));
+  }
+}
 
 export async function narrateSpeech(script: string, path: string, voice: Voice, keys: Credentials, signal?: AbortSignal) {
   const provider = keys.provider;
   checkPaused(signal);
+  const text = speakable(script);
+  if (!text) throw new Error('The narration script is empty.');
   const preferred = keys.narrationEngine ?? 'Automatic';
-  if (preferred !== 'Automatic' || provider === 'Local') {
-    return device.narrate(script, path, voice, preferred === 'Marmalade' ? 'Marmalade' : 'RHVoice');
+  if (preferred === 'Marmalade' || preferred === 'RHVoice' || (preferred === 'Automatic' && provider === 'Local')) {
+    return device.narrate(text, path, voice, preferred === 'Marmalade' ? 'Marmalade' : 'RHVoice');
   }
-  const key = cloudKey(keys, provider);
-  if (provider === 'Gemini') {
-    const response = await postJson(googleEndpoint + 'gemini-3.8-flash-tts:generateContent', { 'x-goog-api-key': key }, {
-      contents: [{ parts: [{ text: script }] }],
-      generationConfig: { responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: geminiVoices[voice] } } } },
-    }, signal);
-    const data = await response.json();
-    const audio = data.candidates?.[0]?.content?.parts?.find((part: { inlineData?: { data?: string } }) => part.inlineData?.data)?.inlineData;
-    if (!audio?.data) throw new Error('Gemini did not return narration audio.');
-    const pcm = path + '.pcm';
-    const sampleRate = audio.mimeType?.match(/rate=(\d+)/i)?.[1] ?? '24000';
-    try {
-      await RNFS.writeFile(pcm, audio.data, 'base64');
-      await ffmpeg(['-y', '-f', 's16le', '-ar', sampleRate, '-ac', '1', '-i', pcm, path], undefined, undefined, signal);
-    } finally { await remove(pcm); }
-    return;
-  }
-  if (provider === 'Groq') {
-    // Orpheus accepts fewer than 200 characters per request.
-    const chunks = script.trim().replace(/\s+/g, ' ').match(/.{1,199}(?: |$)|.{1,199}/gu) ?? [];
-    if (!chunks.length) throw new Error('The narration script is empty.');
-    const parts = chunks.map((_, index) => chunks.length === 1 ? path : path + '.' + index + '.wav');
-    try {
-      for (const [index, chunk] of chunks.entries()) {
-        const response = await postJson(cloudEndpoints.Groq + 'audio/speech', { Authorization: 'Bearer ' + key }, {
-          model: 'canopylabs/orpheus-v1-english', input: chunk.trim(), voice: groqVoices[voice], response_format: 'wav',
-        }, signal);
-        await writeAudio(response, parts[index]);
-      }
-      if (parts.length > 1) {
-        const streams = parts.map((_, index) => '[' + index + ':a]').join('');
-        await ffmpeg(['-y', ...parts.flatMap(part => ['-i', part]), '-filter_complex',
-          streams + 'concat=n=' + parts.length + ':v=0:a=1', path], undefined, undefined, signal);
-      }
-    } finally {
-      if (parts.length > 1) await Promise.all(parts.map(remove));
-    }
-    return;
-  }
-  const response = await postJson(cloudEndpoints[provider] + 'audio/speech', { Authorization: 'Bearer ' + key }, {
-    model: provider === 'OpenAI' ? 'gpt-4o-mini-tts' : 'google/gemini-3.8-flash-lite-tts',
-    input: script, voice: provider === 'OpenAI' ? openAIVoices[voice] : geminiVoices[voice],
-    response_format: provider === 'OpenRouter' ? 'mp3' : 'wav',
+  // Gemini and Groq voices can be used with any text provider; both offer free API tiers.
+  const engine = preferred === 'Gemini' || preferred === 'Groq' ? preferred : provider as Exclude<typeof provider, 'Local'>;
+  const key = cloudKey(keys, engine);
+  if (engine === 'Gemini') return geminiSpeech(text, path, voice, key, signal);
+  if (engine === 'Groq') return groqSpeech(text, path, voice, key, signal);
+  const response = await postJson(cloudEndpoints[engine] + 'audio/speech', { Authorization: 'Bearer ' + key }, {
+    model: engine === 'OpenAI' ? 'gpt-4o-mini-tts' : 'google/gemini-3.8-flash-lite-tts',
+    input: text, voice: engine === 'OpenAI' ? openAIVoices[voice] : geminiVoices[voice],
+    ...(engine === 'OpenAI' ? { instructions: deliveries[voice] } : {}),
+    response_format: engine === 'OpenRouter' ? 'mp3' : 'wav',
   }, signal);
   await writeAudio(response, path);
 }

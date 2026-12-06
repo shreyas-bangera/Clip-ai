@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import { mkdtempSync, rmSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { renderArgs, subtitleFile, timedWords } from '../src/services/video/render.ts';
+import { alignScript, renderArgs, speechSpans, subtitleFile } from '../src/services/video/render.ts';
+import { snapWindow } from '../src/services/ai/windows.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'clipai-smoke-'));
 const execFile = promisify(run);
@@ -54,15 +55,41 @@ try {
       assert.ok(statSync(path).size < 25 * 1024 ** 2);
     }
 
-    const line = 'A single letter changes everything.';
+    // Boundary snapping: never start mid-line, never end mid-sentence, and stay within the allowed length.
+    const lines = [{start: 10, end: 14, text: 'a'}, {start: 14.1, end: 18, text: 'b'}, {start: 20, end: 26, text: 'c'}, {start: 54, end: 58.5, text: 'd'}];
+    const options = {length: 45, recap: false};
+    const snapped = snapWindow({start: 12, end: 57}, lines, [9.6], 600, options);
+    assert.ok(Math.abs(snapped.start - 9.75) < 0.3, 'starts at the pause before the line: ' + snapped.start);
+    assert.ok(!lines.some(line => line.start < snapped.end - 0.2 && line.end > snapped.end + 0.1), 'ends between lines: ' + snapped.end);
+    assert.ok(snapped.end - snapped.start >= 42 && snapped.end - snapped.start <= 48);
+    assert.ok(snapWindow({start: 0, end: 30}, lines, [], 600, {length: 30}).end - 0 >= 30, 'never shorter than 30 seconds');
+
+    const line = 'A single letter changes everything. She read it twice, and then she ran.';
     const voice = join(scratch, 'narration.wav');
-    await ffmpeg(['-f', 'lavfi', '-i', 'flite=text=' + line + ':voice=slt', voice]);
-    const captions = join(scratch, 'captions.ass');
-    writeFileSync(captions, subtitleFile(timedWords([{ start: 1, end: 3, text: line }]), 'Karaoke', 'Lower', 30));
-    const videoLengths = [30, 45, 60, 30, 30];
-    for (const [i, duration] of videoLengths.entries()) {
+    await ffmpeg(['-f', 'lavfi', '-i', 'flite=text=' + line.replace(/,/g, '') + ':voice=slt', voice]);
+    const voiceLength = Number((await probe(voice)).format.duration);
+    const { stderr: silences } = await execFile('ffmpeg', ['-hide_banner', '-nostats', '-i', voice, '-af', 'silencedetect=n=-35dB:d=0.15', '-f', 'null', '-']);
+    const aligned = alignScript(line, speechSpans(silences, voiceLength), voiceLength);
+    assert.equal(aligned.map(word => word.text).join(' '), line, 'captions use the exact script');
+    assert.ok(aligned.every((word, i) => word.end > word.start && (i === 0 || word.start >= aligned[i - 1].start)), 'word times are ordered');
+    assert.ok(aligned[aligned.length - 1].end <= voiceLength + 0.01);
+    const shifted = aligned.map(word => ({...word, start: word.start + 1, end: word.end + 1}));
+    const clips = [
+      {duration: 30, look: 'Clean', framing: undefined, voice: true},
+      {duration: 45, look: 'Romantic', framing: 'Center crop', voice: true, faceCenter: 0.72},
+      {duration: 60, look: 'Funny', framing: 'Fit with blur', voice: true},
+      {duration: 30, look: 'Dramatic', framing: undefined, voice: false},
+      {duration: 30, look: 'Romantic', framing: undefined, voice: true, mute: true, quality: 'High'},
+    ];
+    for (const [i, clip] of clips.entries()) {
+      const { duration } = clip;
+      const captions = join(scratch, 'captions' + i + '.ass');
+      writeFileSync(captions, subtitleFile(shifted, 'Karaoke', 'Lower', duration, 'DejaVu Sans', i ? 'He was NOT supposed to hear that' : undefined, clip.look));
       const target = join(scratch, 'ClipAI_episode_Clip0' + (i + 1) + '.mp4');
-      await ffmpeg(renderArgs({ source, target, from: i * 120, duration, hasAudio: true, voice: i === 3 ? undefined : voice, voiceSpeed: 1, faceCenter: i === 1 ? 0.72 : undefined, captions, quality: 'Fast' }));
+      const started = Date.now();
+      await ffmpeg(renderArgs({ source, target, from: i * 120, duration, hasAudio: true, voice: clip.voice ? voice : undefined, voiceSpeed: 1,
+        faceCenter: clip.faceCenter, framing: clip.framing, captions, quality: clip.quality ?? 'Fast', look: clip.look, muteOriginalAudio: clip.mute }));
+      const seconds = (Date.now() - started) / 1000;
       const { streams: [video, audio], format } = await probe(target);
       assert.equal(video.codec_name, 'h264');
       assert.equal(video.width, 1080);
@@ -83,7 +110,11 @@ try {
         }
         assert.ok(yellow > 100, 'Karaoke highlight must appear in the rendered pixels.');
       }
-      console.log('Verified 1080×1920 H.264 / AAC clip ' + (i + 1) + ' (' + duration + ' seconds)');
+      const { stderr: loudness } = await execFile('ffmpeg', ['-hide_banner', '-nostats', '-i', target, '-map', '0:a', '-af', 'ebur128', '-f', 'null', '-']);
+      const lufs = Number(loudness.match(/I:\s+(-?[\d.]+) LUFS/g)?.pop()?.match(/-?[\d.]+/)?.[0]);
+      assert.ok(lufs > -18 && lufs < -11, 'mastered near -14 LUFS, got ' + lufs);
+      console.log('Verified 1080×1920 H.264 / AAC clip ' + (i + 1) + ' (' + duration + ' s, ' + clip.look + ', ' + (clip.framing ?? 'Center crop') +
+        ', ' + lufs.toFixed(1) + ' LUFS, rendered in ' + seconds.toFixed(1) + ' s)');
     }
   }
 } finally {

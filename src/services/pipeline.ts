@@ -1,14 +1,14 @@
 import RNFS from 'react-native-fs';
-import { sceneRequestsFor, targetShortCount, type Caption, type Clip, type Credentials, type Moment, type Project, type Transcript } from '../types';
-import { bound } from '../utils/format';
-import { cloudKey, openLocalTranscriber, TemporaryError } from './ai/providers';
+import { resolveLook, sceneRequestsFor, targetShortCount, type Caption, type Clip, type Credentials, type Moment, type Project, type Transcript } from '../types';
+import { bound, pool } from '../utils/format';
+import { cloudKey, openLocalTranscriber, releaseLocalModels, TemporaryError } from './ai/providers';
 import { narrateSpeech, transcribeSpeech, usesLocalWhisper } from './ai/speech';
 import { episodeContextKey, resolveEpisode } from './episode';
 import { checkPaused } from './pause';
-import { countWords, narrationWords, rewriteNarration } from './ai/narration';
+import { countWords, narrationWords, rewriteNarration, speakable } from './ai/narration';
 import { chooseMoments, chooseRequestedScenes, refineMomentScripts } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
-import { narrationSpeed, renderArgs, subtitleFile, timedWords, tempo } from './video/render';
+import { alignScript, narrationSpeed, renderArgs, speechSpans, subtitleFile, timedWords, tempo } from './video/render';
 
 export const steps = [
   'Extracting audio', 'Transcribing dialogue', 'Analysing key moments', 'Preparing clips',
@@ -46,39 +46,53 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
   const providerPrefix = '/english-transcript-' + keys.provider + '-';
   const cachePrefix = local ? '/english-transcript-' : providerPrefix;
   const chunks = Math.ceil(project.duration / chunkLength);
+  const directory = work(project.id);
+  const progress = new Array<number>(chunks).fill(0);
+  const report = (stage: number, detail: string, waiting?: boolean) => {
+    const done = progress.reduce((sum, value) => sum + value, 0);
+    update(stage, Math.round(3 + 27 * done / chunks), detail, {percent: completion(done, chunks), waiting});
+  };
   let localContext: Awaited<ReturnType<typeof openLocalTranscriber>> | undefined;
 
-  try {
-    for (let i = 0; i < chunks; i++) {
+  const loadChunk = async (i: number): Promise<Transcript> => {
+    checkPaused(signal);
+    const cache = directory + cachePrefix + i + '.json';
+    const start = i * chunkLength;
+    let sample = await jsonRead<Transcript>(cache);
+    if (!sample && local && keys.provider !== 'Local') {
+      sample = await jsonRead<Transcript>(directory + providerPrefix + i + '.json');
+    }
+    if (sample) { progress[i] = 1; return sample; }
+    const wav = temp(project.id) + '/audio-' + i + '.wav';
+    const seconds = Math.min(project.duration - start, chunkLength);
+    const part = (i + 1) + ' of ' + chunks;
+    try {
+      report(0, 'Extracting audio part ' + part);
+      await ffmpeg(audioArgs(project, start, seconds, wav), ms => {
+        progress[i] = 0.1 * bound(ms / (seconds * 1000), 0, 0.99);
+        report(0, 'Extracting audio part ' + part);
+      }, undefined, signal);
+      progress[i] = 0.1;
+      report(1, local ? 'Transcribing audio part ' + part : 'Waiting for ' + keys.provider + ' · audio part ' + part, !local);
+      if (local) localContext ??= await openLocalTranscriber();
+      sample = await transcribeSpeech(wav, keys, percent => {
+        progress[i] = 0.1 + 0.9 * percent / 100;
+        report(1, 'Transcribing audio part ' + part);
+      }, localContext, signal);
       checkPaused(signal);
-      const directory = work(project.id);
-      const cache = directory + cachePrefix + i + '.json';
+      await jsonWrite(cache, sample);
+      progress[i] = 1;
+      report(1, 'Transcribed audio part ' + part);
+      return sample;
+    } finally { await remove(wav); }
+  };
+
+  try {
+    // Hosted transcription is network-bound, so several parts are uploaded at once.
+    // Whisper on the phone is CPU-bound and stays sequential.
+    const samples = await pool(Array.from({length: chunks}, (_, i) => i), local ? 1 : 3, loadChunk);
+    for (const [i, sample] of samples.entries()) {
       const start = i * chunkLength;
-      let sample = await jsonRead<Transcript>(cache);
-      if (!sample && local && keys.provider !== 'Local') {
-        sample = await jsonRead<Transcript>(directory + providerPrefix + i + '.json');
-      }
-      if (!sample) {
-        const wav = temp(project.id) + '/audio.wav';
-        const progressAt = (fraction: number) => Math.round(3 + 27 * (i + fraction) / chunks);
-        const seconds = Math.min(project.duration - start, chunkLength);
-        const part = (i + 1) + ' of ' + chunks;
-        update(0, progressAt(0), 'Extracting audio part ' + part, {percent: completion(i, chunks)});
-        try {
-          await ffmpeg(audioArgs(project, start, seconds, wav), ms => {
-            const fraction = bound(ms / (seconds * 1000), 0, 0.99);
-            update(0, progressAt(fraction * 0.1), 'Extracting audio part ' + part, {percent: completion(i + fraction, chunks)});
-          }, undefined, signal);
-          update(0, progressAt(0.1), 'Extracted audio part ' + part, {percent: completion(i + 1, chunks)});
-          update(1, progressAt(0.1), local ? 'Transcribing audio part ' + part : 'Waiting for ' + keys.provider + ' · audio part ' + part,
-            {percent: completion(i, chunks), waiting: !local});
-          if (local) localContext ??= await openLocalTranscriber();
-          sample = await transcribeSpeech(wav, keys, percent => update(1, progressAt(0.1 + 0.9 * percent / 100),
-            'Transcribing audio part ' + part, {percent: completion(i + percent / 100, chunks)}), localContext, signal);
-          checkPaused(signal);
-          await jsonWrite(cache, sample);
-        } finally { await remove(wav); }
-      }
       for (const field of ['segments', 'words'] as const) {
         result[field].push(...sample[field].map(line => ({
           ...line, start: line.start + start, end: line.end + start,
@@ -92,14 +106,24 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
   return result;
 }
 
-export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition' | 'muteOriginalAudio' | 'framing'>;
+/** Finds where the narrator is speaking, after the same tempo change the render applies. */
+async function narrationCaptions(voice: string, voiceSeconds: number, script: string, speed: number, duration: number, signal?: AbortSignal): Promise<Caption[]> {
+  let log = '';
+  await ffmpeg(['-hide_banner', '-nostats', '-i', voice, '-af', tempo(speed) + ',silencedetect=n=-35dB:d=0.15', '-f', 'null', '-'],
+    undefined, message => { log += message; }, signal);
+  const length = Math.min(duration, voiceSeconds / speed);
+  return alignScript(speakable(script), speechSpans(log, length), length);
+}
+
+export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition' | 'muteOriginalAudio' | 'framing' | 'editStyle'>;
 export async function renderClip(project: Project, moment: Moment, keys: Credentials, transcript: Transcript, update: Update, edit?: Edit, index = 0, total = 1, reuseVoice?: boolean, signal?: AbortSignal, rewrite = false): Promise<Clip> {
   checkPaused(signal);
   const duration = moment.end - moment.start;
   const recap = edit ? Boolean((moment as Clip).recap) : Boolean(project.settings.recap);
   const options = { ...project.settings, ...edit, muteOriginalAudio: edit?.muteOriginalAudio ?? project.settings.muteOriginalAudio };
   const subtitlePosition = edit?.subtitlePosition ?? 'Lower';
-  const framing = edit ? (edit.framing ?? 'Fit with blur') : project.settings.framing ?? (recap ? 'Center crop' : 'Fit with blur');
+  const framing = (edit ? edit.framing : project.settings.framing) ?? 'Center crop';
+  const look = edit?.editStyle ?? resolveLook(project.settings.editStyle, moment.types);
   const shortName = project.name.replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 70) || 'Episode';
   const fileName = 'ClipAI_' + shortName + '_Clip' + String(moment.id).padStart(2, '0') + '_' + Math.round(duration) + 's.mp4';
   const directory = work(project.id);
@@ -115,7 +139,6 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
   const voiceDraft = scratch + '/voice.wav';
   const expandedVoice = scratch + '/expanded-voice.wav';
   const captionFile = scratch + '/captions.ass';
-  const aligned = scratch + '/speech.wav';
   const base = Math.round(55 + 43 * index / total);
   const share = 43 / total;
   const detail = 'Clip ' + (index + 1) + ' of ' + total;
@@ -128,7 +151,8 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     const wide = project.width > project.height * 1.4;
     try {
       frames = await makeFrames(project.source, moment.start, moment.end, scratch, wide ? 3 : 1, signal);
-      if (wide && framing !== 'Center crop') faceCenter = await device.faceCenter(frames.map(frame => frame.path));
+      // Used to slide the center crop (or the blurred-fit subject) toward a consistent single face.
+      if (wide) faceCenter = await device.faceCenter(frames.map(frame => frame.path));
     } catch (error) {
       checkPaused(signal);
       console.warn('Could not sample the clip preview:', error);
@@ -149,7 +173,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
         update(4, base + Math.round(share * 0.08), 'Rewriting narration for the full clip · ' + detail, {
           percent: completion(index, total), waiting: keys.provider !== 'Local',
         });
-        script = await rewriteNarration(keys, moment, lines, narrationWords(duration), signal, project.episode);
+        script = await rewriteNarration(keys, moment, lines, narrationWords(duration), signal, project.episode, project.settings.tone);
       }
       if (reuseVoice && !rewrite && await RNFS.exists(voiceFile)) voice = voiceFile;
       else {
@@ -167,7 +191,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
         try {
           const words = countWords(script);
           const target = bound(Math.round(words / voiceInfo.duration * duration * 0.96), narrationWords(duration), Math.round(duration * 3));
-          const expanded = await rewriteNarration(keys, {...moment, script}, lines, target, signal, project.episode);
+          const expanded = await rewriteNarration(keys, {...moment, script}, lines, target, signal, project.episode, project.settings.tone);
           if (countWords(expanded) > words) {
             await narrateSpeech(expanded, expandedVoice, options.voice, keys, signal);
             checkPaused(signal);
@@ -187,20 +211,16 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
       }
       voiceSpeed = narrationSpeed(voiceInfo.duration, duration);
       if (options.subtitles) {
-        await ffmpeg(['-y', '-i', voice, '-af', tempo(voiceSpeed), '-t', String(duration), '-ar', '16000', '-ac', '1', aligned], undefined, undefined, signal);
-        update(4, base + Math.round(share * 0.12), 'Timing narration captions · ' + detail, {
-          percent: completion(index + 0.5, total), waiting: !usesLocalWhisper(keys),
-        });
-        const spoken = await transcribeSpeech(aligned, keys, undefined, undefined, signal);
-        captions = relative(spoken.words.length ? spoken.words : timedWords(spoken.segments), 0, duration);
-        if (!captions.length) throw new Error('Could not align the narration to subtitles. Retry this clip.');
+        update(4, base + Math.round(share * 0.12), 'Timing narration captions · ' + detail, {percent: completion(index + 0.5, total)});
+        captions = await narrationCaptions(voice, voiceInfo.duration, script, voiceSpeed, duration, signal);
+        if (!captions.length) captions = timedWords([{start: 0.1, end: Math.min(duration, voiceInfo.duration / voiceSpeed), text: speakable(script)}]);
       }
     } else if (options.subtitles && lines.length) {
       captions = timedWords(lines);
     }
-    const hook = recap ? moment.hook : undefined;
+    const hook = (options.hookOverlay ?? recap) ? moment.hook : undefined;
     const hasOverlay = Boolean(captions.length || hook?.trim());
-    if (hasOverlay) await RNFS.writeFile(captionFile, subtitleFile(captions, options.subtitleStyle, subtitlePosition, duration, 'Roboto', hook));
+    if (hasOverlay) await RNFS.writeFile(captionFile, subtitleFile(captions, options.subtitleStyle, subtitlePosition, duration, 'Roboto', hook, look));
     update(4, base + Math.round(share * 0.2), 'Narration prepared · ' + detail, {
       percent: options.narration ? completion(index + 1, total) : 'skipped',
     });
@@ -209,24 +229,25 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     await ffmpeg(renderArgs({
       source: project.source, target: draft, from: moment.start, duration, hasAudio: project.hasAudio, audioTrack: project.audioTrack, muteOriginalAudio: options.muteOriginalAudio,
       faceCenter: faceCenter ?? undefined, framing, voice, voiceSpeed, captions: hasOverlay ? captionFile : undefined,
-      fonts: hasOverlay ? await device.fonts() : undefined, quality: options.quality,
+      fonts: hasOverlay ? await device.fonts() : undefined, quality: options.quality, look,
     }), ms => {
       const fraction = bound(ms / (duration * 1000), 0, 0.99);
       update(5, base + Math.round(share * (0.2 + 0.75 * fraction)), 'Rendering ' + detail, {percent: completion(index + fraction, total)});
     }, undefined, signal);
-    await ffmpeg(['-y', '-ss', String(duration / 2), '-i', draft, '-frames:v', '1', '-threads', '1', thumbnail], undefined, undefined, signal);
+    const cover = moment.evidence ? bound(moment.evidence.at - moment.start, 1, duration - 1) : duration / 2;
+    await ffmpeg(['-y', '-ss', String(cover), '-i', draft, '-frames:v', '1', '-q:v', '3', '-threads', '1', thumbnail], undefined, undefined, signal);
     await RNFS.moveFile(draft, file);
     if (newVoice && voice) await RNFS.moveFile(voice, voiceFile);
     update(5, base + Math.round(share), 'Saved ' + detail, {
       percent: completion(index + 1, total), preview: {...preview, image: thumbnail},
     });
-    return { ...moment, script, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio, recap, framing,
+    return { ...moment, script, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio, recap, framing, editStyle: look,
       snippet: captions.slice(0, 22).map(line => line.text).join(' ') || lines.slice(0, 2).map(line => line.text).join(' ') };
   } catch (error) {
     await remove(publishDir);
     throw error;
   } finally {
-    await Promise.all([draft, voiceDraft, expandedVoice, captionFile, aligned, ...frames.map(frame => frame.path)].map(remove));
+    await Promise.all([draft, voiceDraft, expandedVoice, captionFile, ...frames.map(frame => frame.path)].map(remove));
   }
 }
 
@@ -245,12 +266,22 @@ export async function loadTranscript(project: Project): Promise<Transcript> {
 }
 
 export async function runProject(project: Project, keys: Credentials, update: Update, checkpoint: (value: Project) => Promise<void>, signal?: AbortSignal) {
+  try {
+    await processProject(project, keys, update, checkpoint, signal);
+  } finally {
+    await releaseLocalModels();
+  }
+}
+
+async function processProject(project: Project, keys: Credentials, update: Update, checkpoint: (value: Project) => Promise<void>, signal?: AbortSignal) {
   checkPaused(signal);
+  const removed = new Set(project.removedClipIds ?? []);
+  const finished = (id: number) => removed.has(id) || project.clips.some(clip => clip.id === id);
   const directory = work(project.id);
   const scratch = temp(project.id);
   await RNFS.mkdir(scratch);
   const firstClipId = project.momentSearch?.firstClipId ?? 1;
-  const completedInSearch = project.clips.filter(clip => clip.id >= firstClipId).length;
+  const completedInSearch = project.clips.filter(clip => clip.id >= firstClipId).length + [...removed].filter(id => id >= firstClipId).length;
   const requests = sceneRequestsFor(project.settings);
   const target = targetShortCount(project.settings);
   const remaining = Math.max(1, target - completedInSearch);
@@ -306,7 +337,7 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   if (!moments) throw new Error('Could not load selected moments.');
   const contextChanged = Boolean(context && (Array.isArray(cached) ? '' : cached?.context) !== context);
   if (newSelection || contextChanged) {
-    const pending = moments.filter(moment => !project.clips.some(clip => clip.id === moment.id));
+    const pending = moments.filter(moment => !finished(moment.id));
     if (refine && pending.length) {
       if (reviewFrames) update(2, 52, 'Sampling frames from shortlisted scenes', {percent: 80});
       const loadFrames = async (moment: Moment) => {
@@ -324,7 +355,7 @@ export async function runProject(project: Project, keys: Credentials, update: Up
       };
       const updated = await refineMomentScripts(keys, pending, transcript.segments, project.settings.narration, withFrames =>
         update(2, 53, withFrames ? 'Checking scene frames and transcript with Gemini' : 'Refining scripts from the scene transcripts',
-          {percent: 90, waiting: keys.provider !== 'Local'}), reviewFrames ? loadFrames : undefined, signal, project.episode);
+          {percent: 90, waiting: keys.provider !== 'Local'}), reviewFrames ? loadFrames : undefined, signal, project.episode, project.settings.tone);
       const byId = new Map(updated.map(moment => [moment.id, moment]));
       moments = moments.map(moment => byId.get(moment.id) ?? moment);
     }
@@ -334,7 +365,7 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   const failures: string[] = [];
   for (const [index, moment] of moments.entries()) {
     checkPaused(signal);
-    if (project.clips.some(clip => clip.id === moment.id)) {
+    if (finished(moment.id)) {
       const overall = Math.round(55 + 43 * (index + 1) / moments.length);
       const percent = completion(index + 1, moments.length);
       update(3, overall, 'Clip already prepared', {percent});

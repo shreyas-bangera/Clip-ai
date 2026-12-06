@@ -1,10 +1,26 @@
 import React from 'react';
 import { Pressable, Switch, Text, TextInput, View } from 'react-native';
-import { momentTypes, sceneRequestsFor, type MomentType, type Options } from '../types';
+import { momentTypes, sceneRequestsFor, type EditStyle, type MomentType, type NarrationTone, type Options } from '../types';
 import { Button, c, Choices, s, Section } from './ui';
 
-export const voices = ['Warm', 'Energetic', 'Deep', 'Bright'] as const;
+export const voices = ['Cute', 'Warm', 'Energetic', 'Deep', 'Bright'] as const;
 export const styles = ['Karaoke', 'White', 'Yellow'] as const;
+export const editStyles: readonly EditStyle[] = ['Auto', 'Romantic', 'Funny', 'Dramatic', 'Clean'];
+export const editStyleHelp: Record<EditStyle, string> = {
+  Auto: 'Matches each short: romance gets the romantic look, comedy the funny look, conflict the dramatic look.',
+  Romantic: 'Warm pink grade, soft dreamy glow and pink captions.',
+  Funny: 'Bright, punchy colours with bold yellow pop-in captions.',
+  Dramatic: 'High contrast, cinematic tones, vignette and red highlights.',
+  Clean: 'Original colours with classic karaoke captions.',
+};
+const tones: readonly NarrationTone[] = ['Cute', 'Bestie', 'Dramatic', 'Calm', 'Auto'];
+const toneHelp: Record<NarrationTone, string> = {
+  Cute: 'A sweet, excited fan gushing about the scene.',
+  Bestie: 'A funny, gossipy best friend reacting with you.',
+  Dramatic: 'A gripping movie-trailer narrator.',
+  Calm: 'A clear, gentle storyteller.',
+  Auto: 'Cute for romance, Bestie for comedy, Dramatic for conflict.',
+};
 
 type Props = { value: Options; change: (options: Options) => void; showSceneRequests?: boolean };
 
@@ -22,13 +38,19 @@ export function MomentSearchOptions({value, change, showSceneRequests = true}: P
       <Choices values={['Highlight', 'Story recap'] as const} selected={value.recap ? 'Story recap' : 'Highlight'}
         onSelect={format => {
           const recap = format === 'Story recap';
-          if (recap !== Boolean(value.recap)) change({...value, recap, length: recap ? 120 : 45,
-            framing: recap ? 'Center crop' : 'Fit with blur'});
+          if (recap !== Boolean(value.recap)) change({...value, recap, length: recap ? 120 : 45});
         }}/>
     </Section>
     <Section title="9:16 framing">
-      <Choices values={['Center crop', 'Fit with blur'] as const} selected={value.framing ?? 'Fit with blur'}
+      <Choices values={['Center crop', 'Fit with blur'] as const} selected={value.framing ?? 'Center crop'}
         onSelect={framing => change({...value, framing})}/>
+      <Text style={s.small}>{(value.framing ?? 'Center crop') === 'Center crop'
+        ? 'Fills the vertical frame and follows a single visible face when one is detected.'
+        : 'Keeps the whole wide shot over a blurred background.'}</Text>
+    </Section>
+    <Section title="Edit style">
+      <Choices values={editStyles} selected={value.editStyle ?? 'Auto'} onSelect={editStyle => change({...value, editStyle})}/>
+      <Text style={s.small}>{editStyleHelp[value.editStyle ?? 'Auto']}</Text>
     </Section>
     <Section title="Clip length">
       <Choices values={value.recap ? [90, 120, 150, 179] : [30, 45, 60]} selected={value.length} label={length => length + ' sec'} onSelect={length => change({ ...value, length })}/>
@@ -83,8 +105,22 @@ export function OptionsForm({ value, change, showSceneRequests = false }: Props)
       <View style={s.between}><View style={{ flex: 1 }}><Text style={s.title}>AI narration</Text><Text style={s.small}>An original voice-over for each scene</Text></View>
         <Switch accessibilityLabel="AI narration" value={value.narration} onValueChange={narration => change({ ...value, narration })} trackColor={{ true: '#76559d' }} thumbColor={value.narration ? c.accent : c.muted} />
       </View>
-      {value.narration && <Choices values={voices} selected={value.voice} onSelect={voice => change({ ...value, voice })}/>}
+      {value.narration && <>
+        <Text style={s.title}>Voice</Text>
+        <Choices values={voices} selected={value.voice} onSelect={voice => change({ ...value, voice })}/>
+        <Text style={s.title}>Script tone</Text>
+        <Choices values={tones} selected={value.tone ?? 'Cute'} onSelect={tone => change({ ...value, tone })}/>
+        <Text style={s.small}>{toneHelp[value.tone ?? 'Cute']}</Text>
+      </>}
       <Text style={s.small}>Korean and Hindi speech is translated into English.</Text>
+    </View>
+    <View style={s.panel}>
+      <View style={s.between}>
+        <View style={{flex: 1}}><Text style={s.title}>Opening hook text</Text>
+          <Text style={s.small}>Shows a short hook on screen for the first three seconds.</Text></View>
+        <Switch accessibilityLabel="Opening hook text" value={value.hookOverlay ?? Boolean(value.recap)}
+          onValueChange={hookOverlay => change({ ...value, hookOverlay })}/>
+      </View>
     </View>
     <View style={s.panel}>
       <View style={s.between}>

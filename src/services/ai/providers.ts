@@ -4,6 +4,7 @@ import { initWhisper } from 'whisper.rn';
 import { providerModels, type Credentials, type Transcript } from '../../types';
 import { models } from '../models';
 import { checkPaused } from '../pause';
+import { jsonText } from '../../utils/format';
 
 export const cloudEndpoints = {
   Groq: 'https://api.groq.com/openai/v1/',
@@ -76,21 +77,45 @@ export async function transcribe(path: string, progress?: (value: number) => voi
   }
 }
 
-export async function chat(keys: Credentials, instruction: string, input: string, fastGemini = false, signal?: AbortSignal): Promise<string> {
-  const messages = [{role: 'system', content: instruction}, {role: 'user', content: input}];
-  if (keys.provider === 'Local') {
-    if (!await RNFS.exists(models.Qwen.file)) throw new Error('Download Qwen in Settings or select a hosted provider.');
-    const ctx = await initLlama({model: models.Qwen.file, n_ctx: 6144, n_threads: 3});
+// Loading the 1 GB Qwen model takes several seconds, so one context is shared across calls
+// and released after a short idle period (or explicitly when a run ends) to free memory for FFmpeg.
+type LlamaContext = Awaited<ReturnType<typeof initLlama>>;
+let llama: Promise<LlamaContext> | undefined;
+let llamaQueue: Promise<unknown> = Promise.resolve();
+let llamaIdle: ReturnType<typeof setTimeout> | undefined;
+export async function releaseLocalModels() {
+  if (llamaIdle) clearTimeout(llamaIdle);
+  llamaIdle = undefined;
+  const pending = llama;
+  llama = undefined;
+  await llamaQueue.catch(() => {});
+  await (await pending?.catch(() => undefined))?.release().catch(() => {});
+}
+async function localChat(messages: {role: string; content: string}[], signal?: AbortSignal) {
+  if (!await RNFS.exists(models.Qwen.file)) throw new Error('Download Qwen in Settings or select a hosted provider.');
+  const run = llamaQueue.catch(() => {}).then(async () => {
+    if (llamaIdle) clearTimeout(llamaIdle);
+    llama ??= initLlama({model: models.Qwen.file, n_ctx: 6144, n_threads: 4}).catch(error => { llama = undefined; throw error; });
+    const ctx = await llama;
     try {
       checkPaused(signal);
       const stop = () => { void ctx.stopCompletion().catch(() => {}); };
       signal?.addEventListener('abort', stop);
-      const result = await ctx.completion({messages, n_predict: 2600, temperature: 0.15, stop: ['<|im_end|>', '<|endoftext|>']})
+      const result = await ctx.completion({messages, n_predict: 2600, temperature: 0.2, stop: ['<|im_end|>', '<|endoftext|>']})
         .finally(() => signal?.removeEventListener('abort', stop));
       checkPaused(signal);
-      return result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
-    } finally { await ctx.release(); }
-  }
+      return jsonText(result.text);
+    } finally {
+      llamaIdle = setTimeout(() => { void releaseLocalModels(); }, 45_000);
+    }
+  });
+  llamaQueue = run;
+  return run;
+}
+
+export async function chat(keys: Credentials, instruction: string, input: string, fastGemini = false, signal?: AbortSignal): Promise<string> {
+  const messages = [{role: 'system', content: instruction}, {role: 'user', content: input}];
+  if (keys.provider === 'Local') return localChat(messages, signal);
   return hostedChat(keys, keys.provider, messages, false, fastGemini, signal);
 }
 
@@ -126,12 +151,14 @@ async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoin
   try {
     const response = await request(endpoint + 'chat/completions', {
       method: 'POST', signal, headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
-      body: JSON.stringify({messages, model, temperature: 0.2, ...(test ? {max_tokens: 512} : {}), ...(fastGemini ? {reasoning_effort: 'low'} : {})}),
+      body: JSON.stringify({messages, model, temperature: 0.35, ...(test ? {max_tokens: 512} : {}), ...(fastGemini ? {reasoning_effort: 'low'} : {}),
+        // JSON mode removes most malformed replies and the repair requests they used to need.
+        ...(!test && provider !== 'OpenRouter' ? {response_format: {type: 'json_object'}} : {})}),
     }, test || fastGemini ? 1 : 3, test ? 20_000 : fastGemini ? 75_000 : undefined);
     const result = await response.json();
     const text = result.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || !text.trim()) throw new Error(provider + ' returned an empty response.');
-    return text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+    return test ? text.trim() : jsonText(text);
   } catch (error) {
     if (!test || !(error instanceof Error)) throw error;
     const safeMessage = error.message.split(key).join('[redacted]');

@@ -5,7 +5,8 @@ import { resolveEpisode } from './services/episode';
 import { checkPaused, ProcessingPaused } from './services/pause';
 import { progressDeadline } from './utils/format';
 import { deleteProject, getCredentials, listProjects, saveProject } from './services/project';
-import { device, remove, temp } from './services/video/device';
+import RNFS from 'react-native-fs';
+import { device, remove, temp, work } from './services/video/device';
 import { hasSavedTranscript, loadTranscript, renderClip, runProject, type Edit, type Preview, type StepStatus } from './services/pipeline';
 
 type Progress = {
@@ -31,6 +32,7 @@ type Store = {
   pausing?: boolean;
   regenerate: (project: Project, old: Clip, moment: Moment, edit: Edit, voiceOnly: boolean, rewrite?: boolean) => Promise<void>;
   destroy: (project: Project) => Promise<void>; clearTemp: () => Promise<void>;
+  removeClip: (projectId: string, clipId: number) => Promise<void>;
 };
 
 async function notificationPermission() {
@@ -71,7 +73,7 @@ export const useStudio = create<Store>((set, get) => ({
           Alert.alert('Saved transcript unavailable', 'Finish transcribing this episode before finding new moments.');
           return;
         }
-        const firstClipId = project.clips.reduce((highest, clip) => Math.max(highest, clip.id), 0) + 1;
+        const firstClipId = Math.max(0, ...project.clips.map(clip => clip.id), ...(project.removedClipIds ?? [])) + 1;
         job = { ...project, settings, momentSearch: {id: String(since) + '-' + firstClipId, firstClipId},
           status: 'paused', error: undefined };
         await get().put(job);
@@ -141,6 +143,19 @@ export const useStudio = create<Store>((set, get) => ({
     if (get().active === project.id) throw new Error('Wait for this project to finish processing.');
     await deleteProject(project);
     set(state => ({ projects: state.projects.filter(p => p.id !== project.id) }));
+  },
+  removeClip: async (projectId, clipId) => {
+    if (get().active === projectId) throw new Error('Wait for this project to finish processing.');
+    const project = get().projects.find(p => p.id === projectId);
+    const clip = project?.clips.find(item => item.id === clipId);
+    if (!project || !clip) return;
+    await get().put({ ...project, clips: project.clips.filter(item => item.id !== clipId),
+      removedClipIds: [...new Set([...(project.removedClipIds ?? []), clipId])] });
+    // Remove the rendered short, its thumbnail and any cached narration for it.
+    await remove(clip.file.slice(0, clip.file.lastIndexOf('/'))).catch(() => {});
+    const files = await RNFS.readDir(work(projectId)).catch(() => []);
+    await Promise.all(files.filter(file => file.isFile() && new RegExp('^voice-.*-' + clipId + '\\.wav$').test(file.name))
+      .map(file => remove(file.path).catch(() => {})));
   },
   clearTemp: async () => {
     if (get().active) throw new Error('Wait for processing to finish before clearing the cache.');

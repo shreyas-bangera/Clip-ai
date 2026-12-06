@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, Switch, Text, TextInput, View } from 'react-native';
 import Video from 'react-native-video';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import type { Routes } from '../navigation';
-import type { Clip, Project } from '../types';
+import { resolveLook, type Clip, type Project } from '../types';
 import { useStudio } from '../store';
 import { bound, time } from '../utils/format';
-import { Button, c, Choices, Empty, Header, Page, s, Section } from '../components/ui';
-import { styles, voices } from '../components/Options';
+import { Button, c, Choices, Empty, Header, Icon, Page, s, Section } from '../components/ui';
+import { editStyleHelp, styles, voices } from '../components/Options';
 
 function EditorContent({ project, clip, navigation }: { project: Project; clip: Clip; navigation: NativeStackScreenProps<Routes, 'Editor'>['navigation'] }) {
   const studio = useStudio();
@@ -26,6 +26,17 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     setDraft({ ...draft, [edge]: value });
   }
 
+  const look = draft.editStyle ?? resolveLook(project.settings.editStyle, draft.types);
+
+  const confirmDelete = () => Alert.alert('Delete this short?', 'The video, thumbnail and narration for "' + clip.title +
+    '" will be removed from ClipAI. Copies already saved to your Gallery are kept.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete short', style: 'destructive', onPress: () => {
+      navigation.goBack();
+      studio.removeClip(project.id, clip.id).catch(problem => Alert.alert('Could not delete', String(problem)));
+    } },
+  ]);
+
   async function save(voiceOnly: boolean, rewrite = false) {
     setError('');
     const next = voiceOnly ? { ...clip, script: draft.script, voice: draft.voice } : draft;
@@ -39,14 +50,17 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     try { await studio.regenerate(project, clip, next, {
       voice: next.voice, subtitleStyle: next.subtitleStyle, subtitlePosition: next.subtitlePosition,
       muteOriginalAudio: next.muteOriginalAudio ?? project.settings.muteOriginalAudio ?? false,
-      framing: next.framing ?? (next.recap ? 'Center crop' : 'Fit with blur'),
+      framing: next.framing ?? 'Center crop', editStyle: next.editStyle ?? resolveLook(project.settings.editStyle, next.types),
     }, voiceOnly, rewrite); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(''); }
   }
 
   return <Page>
-    <Header title="Edit short" back={navigation.goBack}/>
+    <Header title="Edit short" back={navigation.goBack}
+      action={<Pressable accessibilityRole="button" accessibilityLabel="Delete short" disabled={Boolean(studio.active)}
+        style={[s.square, studio.active ? { opacity: 0.4 } : null]} onPress={confirmDelete}>
+        <Icon name="trash-can-outline" size={20}/></Pressable>}/>
     <View style={{ alignSelf: 'center', width: '65%', maxWidth: 240, aspectRatio: 9 / 16, borderRadius: 15, overflow: 'hidden', backgroundColor: c.surface }}>
       {focused && <Video key={clip.file} source={{ uri: 'file://' + clip.file }} paused controls resizeMode="contain"
         onError={() => setPlayerError('Android could not play this clip. Try regenerating it.')}
@@ -72,8 +86,11 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
       <Section title="Narration voice"><Choices values={voices} selected={draft.voice} onSelect={voice => setDraft({ ...draft, voice })}/></Section>
     </>}
     <Section title="9:16 framing"><Choices values={['Center crop', 'Fit with blur'] as const}
-      selected={draft.framing ?? (draft.recap ? 'Center crop' : 'Fit with blur')}
+      selected={draft.framing ?? 'Center crop'}
       onSelect={framing => setDraft({...draft, framing})}/></Section>
+    <Section title="Edit style"><Choices values={['Romantic', 'Funny', 'Dramatic', 'Clean'] as const} selected={look}
+      onSelect={editStyle => setDraft({...draft, editStyle})}/>
+      <Text style={s.small}>{editStyleHelp[look]}</Text></Section>
     <Section title={'Trim · ' + time(draft.end - draft.start)}>
       {(['start', 'end'] as const).map(edge => <View key={edge} style={s.between}>
         <Text style={s.body}>{edge === 'start' ? 'Start' : 'End'} · {time(draft[edge])}</Text>
@@ -94,6 +111,7 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     {project.settings.narration && <Button label="Rewrite and regenerate narration" icon="refresh" variant="outline"
       busy={busy === 'rewrite'} disabled={Boolean(studio.active)} onPress={() => save(true, true)}/>}
     <Button label="Export short" icon="download-outline" variant="outline" disabled={Boolean(busy)} onPress={() => navigation.navigate('Export', { id: project.id, clip: clip.id })}/>
+    <Button label="Delete short" icon="trash-can-outline" variant="outline" disabled={Boolean(busy || studio.active)} onPress={confirmDelete}/>
   </Page>;
 }
 

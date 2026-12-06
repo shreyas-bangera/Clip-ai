@@ -62,8 +62,8 @@ class ClipDevice(private val context: ReactApplicationContext) : ReactContextBas
                 if (status != TextToSpeech.SUCCESS || tts == null || tts.setLanguage(java.util.Locale.US) < 0) {
                     finish("Download an English voice in $engineName and retry.")
                 } else {
-                    if (engineName != "Marmalade") tts.setPitch(when (voiceStyle) { "Deep" -> 0.85f; "Bright" -> 1.12f; else -> 1f })
-                    tts.setSpeechRate(if (voiceStyle == "Energetic") 1.12f else 1f)
+                    if (engineName != "Marmalade") tts.setPitch(when (voiceStyle) { "Deep" -> 0.85f; "Bright" -> 1.12f; "Cute" -> 1.18f; else -> 1f })
+                    tts.setSpeechRate(when (voiceStyle) { "Energetic" -> 1.12f; "Cute" -> 1.05f; else -> 1f })
                     tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) {}
                         override fun onDone(id: String?) { finish(null) }

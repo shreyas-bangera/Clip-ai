@@ -80,13 +80,23 @@ export function Settings() {
       {!!feedback && <Text accessibilityLiveRegion="polite" style={s.body}>{feedback}</Text>}
     </Section>
     <Section title="English narration">
-      <Choices values={['Automatic', 'Marmalade', 'RHVoice'] as const} selected={keys.narrationEngine ?? 'Automatic'}
-        label={engine => engine === 'Marmalade' ? 'Marmalade / Kokoro' : engine}
+      <Choices values={['Automatic', 'Gemini', 'Groq', 'Marmalade', 'RHVoice'] as const} selected={keys.narrationEngine ?? 'Automatic'}
+        label={engine => engine === 'Marmalade' ? 'Marmalade / Kokoro' : engine === 'Gemini' ? 'Gemini voice' : engine === 'Groq' ? 'Groq voice' : engine}
         onSelect={narrationEngine => setKeys({...keys, narrationEngine})}/>
       <Text style={s.small}>{keys.narrationEngine === 'Marmalade'
-        ? 'Install Marmalade, download Kokoro, and select an English voice inside Marmalade. ClipAI uses that voice for narration.'
-        : keys.narrationEngine === 'RHVoice' ? 'Install RHVoice and download an English voice.'
+        ? 'Free and offline. Install Marmalade, download Kokoro, and select an English voice inside Marmalade. ClipAI uses that voice for narration.'
+        : keys.narrationEngine === 'RHVoice' ? 'Free and offline. Install RHVoice and download an English voice.'
+        : keys.narrationEngine === 'Gemini' ? 'Natural, expressive voices from Gemini. A free Google AI Studio key works within its daily free limits. Works with any provider above.'
+        : keys.narrationEngine === 'Groq' ? 'Natural Orpheus voices from Groq. A free Groq key works within its rate limits. Works with any provider above.'
         : 'Uses the selected API for narration, or RHVoice in Local mode.'}</Text>
+      {(keys.narrationEngine === 'Gemini' || keys.narrationEngine === 'Groq') && keys.narrationEngine !== keys.provider &&
+        <TextInput accessibilityLabel={keys.narrationEngine + ' API key for narration'} secureTextEntry autoCapitalize="none" autoCorrect={false}
+          value={keys[keys.narrationEngine] ?? ''} onChangeText={text => setKeys({ ...keys, [keys.narrationEngine!]: text })}
+          placeholder={keys.narrationEngine + ' API key'} placeholderTextColor={c.muted} style={s.input}/>}
+      {keys.narrationEngine === 'Gemini' && <Button label="Get a free Gemini key" variant="outline"
+        onPress={() => perform('voice', () => Linking.openURL('https://aistudio.google.com/apikey'), '')}/>}
+      {keys.narrationEngine === 'Groq' && <Button label="Get a free Groq key" variant="outline"
+        onPress={() => perform('voice', () => Linking.openURL('https://console.groq.com/keys'), '')}/>}
       <Button label="Get Marmalade" variant="outline" onPress={() => perform('voice', () => Linking.openURL('https://f-droid.org/en/packages/app.marmalade.tts/'), '')}/>
       <Button label="Get RHVoice" variant="outline" onPress={() => perform('voice', () => Linking.openURL('https://f-droid.org/packages/com.github.olga_yakovleva.rhvoice.android/'), '')}/>
       <Button label="Save narration engine" disabled={!loaded || Boolean(busy)}

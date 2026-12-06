@@ -5,7 +5,7 @@ import type { Routes } from '../navigation';
 import { useStudio } from '../store';
 import { hasSavedTranscript, steps } from '../services/pipeline';
 import { work } from '../services/video/device';
-import { targetShortCount, type Options } from '../types';
+import { targetShortCount, type Options, type Project } from '../types';
 import { EpisodeDetails } from '../components/EpisodeDetails';
 import { MomentSearchOptions } from '../components/Options';
 import { bytes, time } from '../utils/format';
@@ -61,6 +61,13 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
     { title: firstClipId === undefined ? '' : 'Latest search', clips: latestClips },
     { title: 'Earlier shorts', clips: earlierClips },
   ];
+
+  const confirmClipDelete = (clip: Project['clips'][number]) => Alert.alert('Delete this short?', '"' + clip.title +
+    '" will be removed from ClipAI. Copies already saved to your Gallery are kept.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete short', style: 'destructive', onPress: () =>
+      studio.removeClip(project.id, clip.id).catch(error => Alert.alert('Could not delete', String(error))) },
+  ]);
 
   const confirmDelete = () => Alert.alert('Delete this project?', 'The imported episode and clips in ClipAI will be deleted from this device.', [
     { text: 'Cancel', style: 'cancel' },
@@ -145,7 +152,8 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       <Text style={s.small}>Total processing time {time(project.processingMs / 1000)}</Text>}
     {!progress && project.status === 'ready' && project.error && <Text style={s.body}>{project.error}</Text>}
     {!!project.clips.length && <>
-      <View style={s.between}><Text style={s.headerText}>{project.clips.length} {project.clips.length === 1 ? 'short' : 'shorts'}</Text>
+      <View style={s.between}><View style={{flex: 1}}><Text style={s.headerText}>{project.clips.length} {project.clips.length === 1 ? 'short' : 'shorts'}</Text>
+        <Text style={s.small}>Tap to edit · trash icon or long press to delete</Text></View>
         <Pressable style={s.square} accessibilityLabel="Export all shorts" accessibilityRole="button" onPress={() => navigation.navigate('Export', { id: project.id })}>
           <Icon name="tray-arrow-down"/>
         </Pressable>
@@ -153,13 +161,18 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       {clipGroups.filter(group => group.clips.length).map(group => <View key={group.title || 'shorts'} style={{gap: 10}}>
         {!!group.title && <Text style={s.title}>{group.title}</Text>}
         <View style={styles.grid}>
-        {group.clips.map(clip => <Pressable key={clip.id} accessibilityRole="button" style={styles.card} onPress={() =>
+        {group.clips.map(clip => <Pressable key={clip.id} accessibilityRole="button" style={styles.card}
+          accessibilityHint="Opens the editor. Long press to delete this short."
+          onLongPress={running ? undefined : () => confirmClipDelete(clip)} onPress={() =>
           navigation.navigate('Editor', { id: project.id, clip: clip.id })}>
           <View style={styles.cover}>
             <Image style={StyleSheet.absoluteFill} resizeMode="cover" source={{ uri: 'file://' + clip.thumbnail }}/>
             <View style={styles.score}><Icon name="lightning-bolt" size={15}/><Text style={styles.scoreText}>{clip.score}</Text></View>
             <View style={styles.play}><Icon name="play" color={c.text}/></View>
             <Text style={styles.length}>{time(clip.end - clip.start)}</Text>
+            {!running && <Pressable accessibilityRole="button" accessibilityLabel={'Delete ' + clip.title} hitSlop={8}
+              style={styles.remove} onPress={() => confirmClipDelete(clip)}>
+              <Icon name="trash-can-outline" size={17} color={c.text}/></Pressable>}
           </View>
           <View style={{ padding: 10, gap: 5 }}>
             <Text numberOfLines={2} style={s.title}>{clip.title}</Text>
@@ -184,5 +197,7 @@ const styles = StyleSheet.create({
   score: { position: 'absolute', top: 9, left: 9, flexDirection: 'row', padding: 5, borderRadius: 8, alignItems: 'center', backgroundColor: '#221633ee' },
   scoreText: { color: c.accent, fontWeight: '900' },
   play: { height: 41, width: 41, borderRadius: 21, backgroundColor: '#0e0d14b0', alignItems: 'center', justifyContent: 'center' },
+  remove: { position: 'absolute', top: 9, right: 9, height: 32, width: 32, borderRadius: 16, backgroundColor: '#0e0d14cc',
+    alignItems: 'center', justifyContent: 'center' },
   length: { position: 'absolute', bottom: 9, right: 9, backgroundColor: '#0e0d14dd', color: c.text, borderRadius: 5, padding: 5, fontSize: 11, fontWeight: '800' },
 });

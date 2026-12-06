@@ -14,3 +14,29 @@ export function progressDeadline(start: number, now: number, percent: number, pr
   const end = now + (now - start) * (100 - percent) / percent;
   return Math.min(end, previousDeadline ?? end);
 }
+
+/** Runs `task` over `items` with at most `limit` in flight, keeping results in input order. */
+export async function pool<T, R>(items: readonly T[], limit: number, task: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failure: unknown;
+  const worker = async () => {
+    while (next < items.length && failure === undefined) {
+      const index = next++;
+      try { results[index] = await task(items[index], index); }
+      catch (error) { failure ??= error; }
+    }
+  };
+  await Promise.all(Array.from({length: Math.max(1, Math.min(limit, items.length))}, worker));
+  if (failure !== undefined) throw failure;
+  return results;
+}
+
+/** Pulls the JSON object out of a model reply that may include code fences or a preamble. */
+export function jsonText(text: string) {
+  const trimmed = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return trimmed;
+  const first = trimmed.indexOf('{');
+  const last = trimmed.lastIndexOf('}');
+  return first >= 0 && last > first ? trimmed.slice(first, last + 1) : trimmed;
+}
