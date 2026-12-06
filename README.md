@@ -2,7 +2,7 @@
 
 ClipAI takes a video from Android Files or a public download link, selects timestamped scenes, and renders vertical shorts. The default is five 45-second clips with original English narration and burned-in karaoke captions. Each short can be previewed, edited, rendered again, saved to **Movies/ClipAI**, or shared through Android.
 
-[Download ClipAI 1.3.0 APK for Android ARM64](https://raw.githubusercontent.com/shreyas-bangera/Clip-ai/b60d619389c10c94bff32b6243fece25df1e2236/ClipAI-v1.3.0.apk)
+[Download ClipAI 1.4.0 APK for Android ARM64](https://raw.githubusercontent.com/shreyas-bangera/Clip-ai/995448701d069a67a8de00c4e73116a0cc12fec8/ClipAI-v1.4.0.apk)
 
 ## First run
 
@@ -10,7 +10,7 @@ ClipAI takes a video from Android Files or a public download link, selects times
 2. For **Local** processing, download multilingual Whisper and Qwen under **Settings → Offline models**. For local English narration, install RHVoice and download an English voice in it.
 3. For hosted processing, choose **Groq**, **OpenRouter**, **OpenAI**, or **Gemini** under **Settings → AI connections**, enter that provider’s key, then save. Groq, OpenAI, and Gemini offer model choices for scene selection and English scripts.
 4. Hosted processing sends the selected track’s audio chunks, scene data, and scripts to the selected provider. Gemini uses the selected model for audio translation as well as text. Speech synthesis uses a speech model from the selected API. Usage limits, pricing, and model access depend on the provider.
-5. Import an episode. For multiple audio tracks, select the original or dub you want. ClipAI starts with the file’s default track, or the first track if none is marked. Whisper detects speech language per 90-second section and translates into English. Rapid language switches can affect accuracy.
+5. Import an episode. For multiple audio tracks, select the original or dub you want. ClipAI starts with the file’s default track, or the first track if none is marked. ClipAI translates the selected track into English in 90-second sections. Rapid language switches can affect accuracy.
 6. Choose the number and length of shorts. With narration enabled, the captions follow the English recap. With narration off, captions show the translated scene dialogue. Export finished clips to **Movies/ClipAI**.
 
 ## Build the APK
@@ -44,7 +44,7 @@ For a phone test, copy the fixture to Downloads, install the models and voice, i
 
 ## Implementation notes
 
-- Whisper.cpp translates locally. Qwen via llama.cpp or the selected hosted model ranks timestamped scenes and writes original English scripts. RHVoice synthesizes them locally. FFmpeg and libass burn the timed English subtitles into the video.
+- Local processing uses Whisper.cpp for translation, Qwen via llama.cpp for scene selection and scripts, and RHVoice for narration. Hosted processing uses the selected provider for those stages. FFmpeg and libass render the video and timed English subtitles on the phone.
 - FFmpeg uses a 9:16 canvas with blurred fill. If Android detects a consistent single face, it reframes toward that face. Otherwise it preserves the source composition.
 - Medium is the default export quality to keep file sizes down. High allows up to 8 Mbps, so a 60-second export may exceed 25 MB. Storage Access Framework and MediaStore handle Android 10+ access without broad media permissions.
 - Direct HTTPS downloads and eligible public Google Drive links are supported. YouTube watch links require a local copy or a direct file link. Background processing uses an Android foreground service. If Android stops the app, reopen it and resume from the saved checkpoints.
