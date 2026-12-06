@@ -53,7 +53,16 @@ export function Settings() {
           <Choices values={Object.keys(modelLabels)} selected={keys[modelConfig.field] ?? modelConfig.defaultModel}
             label={model => modelLabels[model]} onSelect={model => setKeys({ ...keys, [modelConfig.field]: model })}/>
         </>}
-        <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives audio for transcription, scene data for analysis, and scripts for narration. Pricing and limits depend on the provider.'}</Text>
+        {keys.provider !== 'Local' && <>
+          <Text style={s.title}>Transcription</Text>
+          <Choices values={['Provider', 'Whisper'] as const} selected={keys.transcription ?? 'Provider'}
+            label={mode => mode === 'Whisper' ? 'Local Whisper' : keys.provider}
+            onSelect={transcription => setKeys({ ...keys, transcription })}/>
+          <Text style={s.small}>{keys.transcription === 'Whisper'
+            ? 'New audio is transcribed and translated on this phone. Download Whisper below.'
+            : keys.provider + ' transcribes and translates the audio.'}</Text>
+        </>}
+        <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service handles scene analysis and narration. Pricing and limits depend on the provider.'}</Text>
         {keys.provider !== 'Local' && <Button label="Test connection" variant="outline"
           busy={busy === 'test-connection'} disabled={!loaded || Boolean(busy) || !keys[keys.provider]?.trim()}
           onPress={() => perform('test-connection', () => testHostedConnection(keys),
@@ -65,7 +74,7 @@ export function Settings() {
       </View>
     </Section>
     <Section title="Offline models">
-      <Text style={s.body}>In Local mode, Whisper translates episode dialogue into English and Qwen selects scenes.</Text>
+      <Text style={s.body}>Whisper translates dialogue on this phone in Local mode or with Local Whisper selected. Qwen handles scene selection in Local mode.</Text>
       {(['Whisper', 'Qwen'] as const).map(name => <Button key={name} label={installed[name] ? name + ' installed' : 'Download ' + name + ' · ' + bytes(models[name].size)}
         disabled={installed[name] || Boolean(busy) || !loaded} onPress={() => perform(name, async () => { await downloadModel(name, setFeedback); await refresh(); }, name + ' installed.')}/>)}
       {!!feedback && <Text accessibilityLiveRegion="polite" style={s.body}>{feedback}</Text>}

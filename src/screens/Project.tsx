@@ -56,6 +56,10 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
         <Text style={[s.body, {flex: 1}]} accessibilityLiveRegion="polite">{progress.detail}</Text>
       </View>
       <ProcessingTime startedAt={progress.startedAt} deadline={progress.deadline} previousMs={progress.previousMs ?? 0}/>
+      {progress.startedAt !== undefined && <Button label={studio.pausing ? 'Pausing…' : 'Pause processing'}
+        icon="pause" variant="outline" busy={studio.pausing} disabled={progress.percent >= 100}
+        onPress={() => studio.pause(project.id)}/>}
+
       {steps.slice(0, -1).map((step, index) => {
         const value = progress.steps?.[index];
         const active = index === progress.stage;
@@ -82,6 +86,9 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       {!!project.error && <Text selectable style={[s.body, { color: c.warn }]}>{project.error}</Text>}
       <Button label={project.error ? 'Resume processing' : 'Create shorts'} icon="play" disabled={Boolean(studio.active)}
         onPress={() => studio.start(project, project.settings)}/>
+      {project.error && /timestamp|Whisper/i.test(project.error) &&
+        <Button label="Transcription settings" variant="outline" onPress={() => navigation.navigate('Studio', {screen: 'Settings'})}/>}
+
     </View>}
     {!progress && project.status === 'ready' && project.processingMs !== undefined &&
       <Text style={s.small}>Total processing time {time(project.processingMs / 1000)}</Text>}

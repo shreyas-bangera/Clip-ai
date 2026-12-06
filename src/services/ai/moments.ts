@@ -1,4 +1,5 @@
 import { momentTypes, type Caption, type Credentials, type Moment, type MomentType, type Options } from '../../types';
+import { checkPaused } from '../pause';
 import { bound } from '../../utils/format';
 import { chat, reviewGeminiScenes, TemporaryError } from './providers';
 
@@ -46,13 +47,13 @@ function parseMoments(raw: string, duration: number, options: Options): Moment[]
   return moments;
 }
 
-async function ask(key: Credentials, instruction: string, input: string, duration: number, options: Options) {
+async function ask(key: Credentials, instruction: string, input: string, duration: number, options: Options, signal?: AbortSignal) {
   const fastGemini = key.provider === 'Gemini';
-  let raw = await chat(key, instruction, input, fastGemini);
+  let raw = await chat(key, instruction, input, fastGemini, signal);
   try {
     return parseMoments(raw, duration, options);
   } catch {
-    raw = await chat(key, instruction + ' Repair the invalid response. Use absolute source timestamps and include all required fields.', input + '\nInvalid response:\n' + raw.slice(0, 2000), fastGemini);
+    raw = await chat(key, instruction + ' Repair the invalid response. Use absolute source timestamps and include all required fields.', input + '\nInvalid response:\n' + raw.slice(0, 2000), fastGemini, signal);
     try { return parseMoments(raw, duration, options); } catch { return []; }
   }
 }
@@ -92,7 +93,7 @@ function distinct(candidates: Moment[], count: number, requested: MomentType[] =
 
 export async function chooseMoments(
   segments: Caption[], cuts: number[], duration: number, options: Options, key: Credentials,
-  onProgress: (fraction: number, detail: string, waiting?: boolean) => void,
+  onProgress: (fraction: number, detail: string, waiting?: boolean) => void, signal?: AbortSignal,
 ): Promise<Moment[]> {
   const requested = options.momentTypes ?? [];
   const themes = (requested.length ? requested : Object.keys(momentTypes) as MomentType[])
@@ -120,7 +121,7 @@ export async function chooseMoments(
     const input = 'Choose up to ' + options.count + ' moments across the ' + duration.toFixed(1) + '-second episode. ' +
       'Scene changes: ' + (sceneChanges || 'unavailable') + '\nTimestamped English dialogue:\n' + dialogue;
     onProgress(0, 'Waiting for Gemini to rank moments and write scripts', true);
-    candidates.push(...await ask(key, instruction, input, duration, options));
+    candidates.push(...await ask(key, instruction, input, duration, options, signal));
     onProgress(0.9, 'Gemini returned the scene rankings');
   } else {
     try {
@@ -132,11 +133,12 @@ export async function chooseMoments(
           ' seconds. Scene changes: ' + cuts.filter(c => c >= start && c < end).map(c => c.toFixed(1)).join(', ') +
           '\nTimestamped dialogue:\n' + lines.map(s => s.start.toFixed(1) + '-' + s.end.toFixed(1) + ' ' + s.text).join('\n');
         onProgress(i / blocks * 0.9, 'Ranking section ' + (i + 1) + ' of ' + blocks, key.provider !== 'Local');
-        const found = await ask(key, instruction, input, duration, options);
+        const found = await ask(key, instruction, input, duration, options, signal);
         candidates.push(...found.filter(m => m.start >= Math.max(0, start - options.length) && m.end <= (blocks === 1 ? duration : end) + 0.5));
         onProgress((i + 1) / blocks * 0.9, 'Ranked section ' + (i + 1) + ' of ' + blocks);
       }
     } catch (error) {
+      checkPaused(signal);
       if (error instanceof TemporaryError || !candidates.length) throw error;
     }
   }
@@ -155,7 +157,7 @@ export async function chooseMoments(
   onProgress(0.9, 'Writing scripts for the remaining moments', key.provider !== 'Local');
   const repaired = await chat(key,
     instruction + ' The fallback already chose the timestamps. Do not modify them. Produce title, hook and narration using the actual scene dialogue. Return only {"clips":[{"id":1,"title":"","hook":"","narration_script":"","keywords":[]}]}',
-    JSON.stringify(missing.map(m => ({ id: m.id, start: m.start, end: m.end, dialogue: segments.filter(s => s.start < m.end && s.end > m.start) }))), key.provider === 'Gemini');
+    JSON.stringify(missing.map(m => ({ id: m.id, start: m.start, end: m.end, dialogue: segments.filter(s => s.start < m.end && s.end > m.start) }))), key.provider === 'Gemini', signal);
   const generated = JSON.parse(repaired).clips;
   if (!Array.isArray(generated)) throw new Error('Could not write narration for the selected scenes. Resume to try again.');
   const selected = windows.map(m => {
@@ -176,10 +178,11 @@ export async function chooseMoments(
 
 export async function refineMomentScripts(keys: Credentials, selected: Moment[], segments: Caption[], narration: boolean,
   onReview: (withFrames: boolean) => void,
-  loadFrames?: (moment: Moment) => Promise<{at: number; data: string}[]>) {
+  loadFrames?: (moment: Moment) => Promise<{at: number; data: string}[]>, signal?: AbortSignal) {
   const revised: Moment[] = [];
   const batchSize = keys.provider === 'Local' ? 3 : 5;
   for (let start = 0; start < selected.length; start += batchSize) {
+    checkPaused(signal);
     const batch = selected.slice(start, start + batchSize);
     const scenes = [];
     for (const [index, moment] of batch.entries()) {
@@ -200,8 +203,8 @@ export async function refineMomentScripts(keys: Credentials, selected: Moment[],
         'Do not repeat the example or invent details. Keep each script about the original length. ' : 'Set script to an empty string. ') +
       'Return only JSON {"clips":[{"id":1,"title":"","hook":"","reason":"","script":""}]}.';
     try {
-      const raw = withFrames ? await reviewGeminiScenes(keys, instruction, scenes) :
-        await chat(keys, instruction, JSON.stringify(scenes), keys.provider === 'Gemini');
+      const raw = withFrames ? await reviewGeminiScenes(keys, instruction, scenes, signal) :
+        await chat(keys, instruction, JSON.stringify(scenes), keys.provider === 'Gemini', signal);
       const { clips } = JSON.parse(raw);
       revised.push(...batch.map(moment => {
         const entry = Array.isArray(clips) ? clips.find(clip => clip?.id === moment.id) : undefined;
@@ -213,6 +216,7 @@ export async function refineMomentScripts(keys: Credentials, selected: Moment[],
           reason: entry.reason.trim(), script: narration ? entry.script.trim() : '' };
       }));
     } catch (error) {
+      checkPaused(signal);
       console.warn('Could not refine scene scripts:', error);
       revised.push(...batch);
     }

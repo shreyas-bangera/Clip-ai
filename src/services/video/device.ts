@@ -1,5 +1,6 @@
 import { NativeModules } from 'react-native';
 import RNFS from 'react-native-fs';
+import { checkPaused, ProcessingPaused } from '../pause';
 import { FFmpegKit, FFprobeKit, ReturnCode } from '@nikhil-cephei/ffmpeg-kit-react-native';
 
 export const root = RNFS.DocumentDirectoryPath + '/clipai';
@@ -17,10 +18,19 @@ export const device = NativeModules.ClipDevice as {
 export const remove = async (path: string) => {
   if (await RNFS.exists(path)) await RNFS.unlink(path);
 };
-export async function ffmpeg(args: string[], tick?: (milliseconds: number) => void, log?: (message: string) => void) {
+export async function ffmpeg(args: string[], tick?: (milliseconds: number) => void, log?: (message: string) => void, signal?: AbortSignal) {
+  checkPaused(signal);
   return new Promise<void>((resolve, reject) => {
+    let sessionId: number | undefined;
+    const cancel = () => {
+      if (sessionId !== undefined) void FFmpegKit.cancel(sessionId).catch(() => {});
+    };
+    const cleanup = () => signal?.removeEventListener('abort', cancel);
+    signal?.addEventListener('abort', cancel);
     FFmpegKit.executeWithArgumentsAsync(args, async session => {
+      cleanup();
       try {
+        checkPaused(signal);
         const result = await session.getReturnCode();
         if (ReturnCode.isSuccess(result)) resolve();
         else {
@@ -29,7 +39,13 @@ export async function ffmpeg(args: string[], tick?: (milliseconds: number) => vo
           reject(new Error('Video processing failed. ' + output.trim().split('\n').slice(-2).join(' ')));
         }
       } catch (error) { reject(error); }
-    }, log ? line => log(String(line.getMessage())) : undefined, tick ? stats => tick(stats.getTime()) : undefined).catch(reject);
+    }, log ? line => log(String(line.getMessage())) : undefined, tick ? stats => tick(stats.getTime()) : undefined).then(session => {
+      sessionId = session.getSessionId();
+      if (signal?.aborted) cancel();
+    }).catch(error => {
+      cleanup();
+      reject(signal?.aborted ? new ProcessingPaused() : error);
+    });
   });
 }
 
@@ -54,24 +70,24 @@ export async function probe(path: string) {
   };
 }
 
-export async function makeFrames(source: string, from: number, end: number, directory: string, count = 4) {
+export async function makeFrames(source: string, from: number, end: number, directory: string, count = 4, signal?: AbortSignal) {
   const result: { at: number; path: string }[] = [];
   for (let i = 0; i < count; i++) {
     const at = from + (end - from) * (i + 0.5) / count;
     const path = directory + '/frame-' + Math.round(from) + '-' + i + '.jpg';
-    await ffmpeg(['-y', '-ss', String(at), '-i', source, '-map', '0:V:0', '-frames:v', '1', '-vf', 'scale=360:-2:force_original_aspect_ratio=decrease', '-threads', '1', path]);
+    await ffmpeg(['-y', '-ss', String(at), '-i', source, '-map', '0:V:0', '-frames:v', '1', '-vf', 'scale=360:-2:force_original_aspect_ratio=decrease', '-threads', '1', path], undefined, undefined, signal);
     if (await RNFS.exists(path)) result.push({ at, path });
   }
   return result;
 }
 
-export async function findCuts(source: string, update: (fraction: number) => void, duration: number) {
+export async function findCuts(source: string, update: (fraction: number) => void, duration: number, signal?: AbortSignal) {
   const cuts: number[] = [];
   await ffmpeg([
     '-hide_banner', '-threads', '2', '-i', source, '-map', '0:V:0', '-an', '-vf',
     "fps=1,scale=240:-2,select='gt(scene,0.32)',showinfo", '-f', 'null', '-',
   ], ms => update(Math.min(1, ms / 1000 / duration)), message => {
     for (const match of message.matchAll(/pts_time:([\d.]+)/g)) cuts.push(Number(match[1]));
-  });
+  }, signal);
   return cuts;
 }

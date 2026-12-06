@@ -1,6 +1,7 @@
 import { Alert, PermissionsAndroid, Platform } from 'react-native';
 import { create } from 'zustand';
 import type { Clip, Moment, Options, Project } from './types';
+import { checkPaused, ProcessingPaused } from './services/pause';
 import { progressDeadline } from './utils/format';
 import { deleteProject, getCredentials, listProjects, saveProject } from './services/project';
 import { device, remove, temp } from './services/video/device';
@@ -25,6 +26,8 @@ type Store = {
   projects: Project[]; active?: string; progress?: Progress; error?: string; loaded: boolean;
   load: () => Promise<void>; put: (project: Project) => Promise<void>;
   start: (project: Project, settings: Options) => Promise<void>;
+  pause: (projectId: string) => void;
+  pausing?: boolean;
   regenerate: (project: Project, old: Clip, moment: Moment, edit: Edit, voiceOnly: boolean) => Promise<void>;
   destroy: (project: Project) => Promise<void>; clearTemp: () => Promise<void>;
 };
@@ -39,6 +42,8 @@ async function notificationPermission() {
   }
 }
 
+let runningProject: AbortController | undefined;
+
 export const useStudio = create<Store>((set, get) => ({
   projects: [], loaded: false,
   load: async () => {
@@ -51,6 +56,8 @@ export const useStudio = create<Store>((set, get) => ({
   },
   start: async (project, settings) => {
     if (get().active) { Alert.alert('ClipAI is busy', 'Wait for the current project to finish.'); return; }
+    const controller = new AbortController();
+    runningProject = controller;
     const since = Date.now();
     const processingMs = () => (project.processingMs ?? 0) + Math.max(0, Date.now() - since);
     set({ active: project.id, progress: { stage: 0, percent: 0, detail: 'Preparing the episode', startedAt: since, previousMs: project.processingMs ?? 0 } });
@@ -59,9 +66,11 @@ export const useStudio = create<Store>((set, get) => ({
     try {
       const keys = await getCredentials();
       await notificationPermission();
+      checkPaused(controller.signal);
       await device.progress('Preparing the episode', 0);
       await get().put({ ...project, settings, status: 'processing', error: undefined });
       await runProject({ ...project, settings, status: 'processing', error: undefined }, keys, (stage, percent, detail, status) => {
+        if (controller.signal.aborted) return;
         const now = Date.now();
         const previous = get().progress;
         const sameActivity = previous?.stage === stage && previous.detail === detail &&
@@ -76,15 +85,22 @@ export const useStudio = create<Store>((set, get) => ({
           notified = visible;
           device.progress(detail, visible).catch(() => {});
         }
-      }, value => get().put({ ...value, processingMs: processingMs() }));
+      }, value => get().put({ ...value, processingMs: processingMs() }), controller.signal);
     } catch (error) {
       const latest = get().projects.find(p => p.id === project.id) ?? project;
-      const message = error instanceof Error ? error.message : String(error);
+      const message = controller.signal.aborted ? new ProcessingPaused().message : error instanceof Error ? error.message : String(error);
       await get().put({ ...latest, settings, processingMs: processingMs(), status: 'paused', error: message }).catch(() => Alert.alert('Project paused', message));
     } finally {
-      set({ active: undefined, progress: undefined });
+      runningProject = undefined;
       await device.stopProgress().catch(() => {});
+      set({ active: undefined, progress: undefined, pausing: false });
     }
+  },
+  pause: projectId => {
+    const state = get();
+    if (state.active !== projectId || !runningProject || state.pausing || !state.progress || state.progress.percent >= 100) return;
+    set({ pausing: true, progress: { ...state.progress, detail: 'Pausing processing…', waiting: true, deadline: undefined } });
+    runningProject.abort();
   },
   regenerate: async (project, old, moment, edit, voiceOnly) => {
     if (get().active) throw new Error('Wait for the current project to finish processing.');

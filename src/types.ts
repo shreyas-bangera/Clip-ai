@@ -51,6 +51,7 @@ export type Credentials = {
   OpenRouter: string;
   OpenAI?: string;
   Gemini?: string;
+  transcription?: 'Provider' | 'Whisper';
   groqModel?: string;
   openAIModel?: string;
   geminiModel?: string;

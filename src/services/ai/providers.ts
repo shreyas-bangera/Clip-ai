@@ -3,6 +3,7 @@ import { initLlama } from 'llama.rn';
 import { initWhisper } from 'whisper.rn';
 import { providerModels, type Credentials, type Transcript } from '../../types';
 import { models } from '../models';
+import { checkPaused } from '../pause';
 
 export const cloudEndpoints = {
   Groq: 'https://api.groq.com/openai/v1/',
@@ -19,12 +20,17 @@ export function cloudKey(keys: Credentials, provider: keyof typeof cloudEndpoint
 
 export class TemporaryError extends Error {}
 export async function request(url: string, init: RequestInit, attempts = 3, timeoutMs = 180_000): Promise<Response> {
+  const pauseSignal = init.signal;
   let failure = new TemporaryError('Connection interrupted. Reconnect and resume the project.');
   for (let attempt = 0; attempt < attempts; attempt++) {
+    checkPaused(pauseSignal ?? undefined);
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    pauseSignal?.addEventListener('abort', abort);
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, { ...init, signal: controller.signal });
+      checkPaused(pauseSignal ?? undefined);
       if (response.ok) return response;
       if (response.status !== 429 && response.status < 500) {
         const details = await response.json().catch(() => null);
@@ -33,11 +39,13 @@ export async function request(url: string, init: RequestInit, attempts = 3, time
       }
       failure = new TemporaryError('The provider is busy or rate limited. Resume when it is available (HTTP ' + response.status + ').');
     } catch (error) {
+      checkPaused(pauseSignal ?? undefined);
       if (error instanceof Error && error.name === 'AbortError') {
         failure = new TemporaryError('The provider did not respond in time. Resume processing to try again.');
       } else if (!(error instanceof TypeError)) throw error;
     } finally {
       clearTimeout(timeout);
+      pauseSignal?.removeEventListener('abort', abort);
     }
     if (attempt + 1 < attempts) await new Promise<void>(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
   }
@@ -51,10 +59,15 @@ export async function openLocalTranscriber() {
 }
 
 export async function transcribe(path: string, progress?: (value: number) => void,
-  context?: Awaited<ReturnType<typeof openLocalTranscriber>>): Promise<Transcript> {
+  context?: Awaited<ReturnType<typeof openLocalTranscriber>>, signal?: AbortSignal): Promise<Transcript> {
   const ctx = context ?? await openLocalTranscriber();
   try {
-    const result = await ctx.transcribe(path, {translate: true, language: 'auto', maxThreads: 3, onProgress: progress}).promise;
+    checkPaused(signal);
+    const job = ctx.transcribe(path, {translate: true, language: 'auto', maxThreads: 3, onProgress: progress});
+    const stop = () => { void job.stop().catch(() => {}); };
+    signal?.addEventListener('abort', stop);
+    const result = await job.promise.finally(() => signal?.removeEventListener('abort', stop));
+    checkPaused(signal);
     const segments = result.segments.map(s => ({start: s.t0 / 100, end: s.t1 / 100, text: s.text.trim()}))
       .filter(s => s.end > s.start && s.text);
     return {segments, words: []};
@@ -63,17 +76,22 @@ export async function transcribe(path: string, progress?: (value: number) => voi
   }
 }
 
-export async function chat(keys: Credentials, instruction: string, input: string, fastGemini = false): Promise<string> {
+export async function chat(keys: Credentials, instruction: string, input: string, fastGemini = false, signal?: AbortSignal): Promise<string> {
   const messages = [{role: 'system', content: instruction}, {role: 'user', content: input}];
   if (keys.provider === 'Local') {
     if (!await RNFS.exists(models.Qwen.file)) throw new Error('Download Qwen in Settings or select a hosted provider.');
     const ctx = await initLlama({model: models.Qwen.file, n_ctx: 6144, n_threads: 3});
     try {
-      const result = await ctx.completion({messages, n_predict: 2600, temperature: 0.15, stop: ['<|im_end|>', '<|endoftext|>']});
+      checkPaused(signal);
+      const stop = () => { void ctx.stopCompletion().catch(() => {}); };
+      signal?.addEventListener('abort', stop);
+      const result = await ctx.completion({messages, n_predict: 2600, temperature: 0.15, stop: ['<|im_end|>', '<|endoftext|>']})
+        .finally(() => signal?.removeEventListener('abort', stop));
+      checkPaused(signal);
       return result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     } finally { await ctx.release(); }
   }
-  return hostedChat(keys, keys.provider, messages, false, fastGemini);
+  return hostedChat(keys, keys.provider, messages, false, fastGemini, signal);
 }
 
 export async function testHostedConnection(keys: Credentials) {
@@ -87,7 +105,7 @@ type TextPart = {type: 'text'; text: string};
 type ChatMessage = {role: string; content: string | (TextPart | ImagePart)[]};
 
 export async function reviewGeminiScenes(keys: Credentials, instruction: string,
-  scenes: ({frames: {at: number; data: string}[]} & Record<string, unknown>)[]) {
+  scenes: ({frames: {at: number; data: string}[]} & Record<string, unknown>)[], signal?: AbortSignal) {
   const content: (TextPart | ImagePart)[] = [];
   for (const {frames, ...scene} of scenes) {
     content.push({type: 'text', text: JSON.stringify(scene)});
@@ -96,18 +114,18 @@ export async function reviewGeminiScenes(keys: Credentials, instruction: string,
       content.push({type: 'image_url', image_url: {url: 'data:image/jpeg;base64,' + frame.data}});
     }
   }
-  return hostedChat(keys, 'Gemini', [{role: 'system', content: instruction}, {role: 'user', content}], false, true);
+  return hostedChat(keys, 'Gemini', [{role: 'system', content: instruction}, {role: 'user', content}], false, true, signal);
 }
 
 async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoints,
-  messages: ChatMessage[], test = false, fastGemini = false): Promise<string> {
+  messages: ChatMessage[], test = false, fastGemini = false, signal?: AbortSignal): Promise<string> {
   const key = cloudKey(keys, provider);
   const endpoint = cloudEndpoints[provider];
   const modelConfig = provider === 'OpenRouter' ? undefined : providerModels[provider];
   const model = modelConfig ? (keys[modelConfig.field] ?? modelConfig.defaultModel) : 'nvidia/nemotron-3-ultra-550b-a55b:free';
   try {
     const response = await request(endpoint + 'chat/completions', {
-      method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
+      method: 'POST', signal, headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
       body: JSON.stringify({messages, model, temperature: 0.2, ...(test ? {max_tokens: 512} : {}), ...(fastGemini ? {reasoning_effort: 'low'} : {})}),
     }, test || fastGemini ? 1 : 3, test ? 20_000 : fastGemini ? 75_000 : undefined);
     const result = await response.json();
