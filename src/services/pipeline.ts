@@ -3,6 +3,7 @@ import type { Caption, Clip, Credentials, Moment, Project, Transcript } from '..
 import { bound } from '../utils/format';
 import { openLocalTranscriber, TemporaryError } from './ai/providers';
 import { narrateSpeech, transcribeSpeech, usesLocalWhisper } from './ai/speech';
+import { episodePrompt, resolveEpisode } from './episode';
 import { checkPaused } from './pause';
 import { countWords, narrationWords, rewriteNarration } from './ai/narration';
 import { chooseMoments, refineMomentScripts } from './ai/moments';
@@ -79,7 +80,10 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
         } finally { await remove(wav); }
       }
       for (const field of ['segments', 'words'] as const) {
-        result[field].push(...sample[field].map(line => ({ ...line, start: line.start + start, end: line.end + start })));
+        result[field].push(...sample[field].map(line => ({
+          ...line, start: line.start + start, end: line.end + start,
+          ...(line.speaker ? {speaker: 'Part ' + (i + 1) + ' ' + line.speaker} : {}),
+        })));
       }
     }
   } finally {
@@ -142,7 +146,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
         update(4, base + Math.round(share * 0.08), 'Rewriting narration for the full clip · ' + detail, {
           percent: completion(index, total), waiting: keys.provider !== 'Local',
         });
-        script = await rewriteNarration(keys, moment, lines, narrationWords(duration), signal);
+        script = await rewriteNarration(keys, moment, lines, narrationWords(duration), signal, project.episode);
       }
       if (reuseVoice && !rewrite && await RNFS.exists(voiceFile)) voice = voiceFile;
       else {
@@ -160,7 +164,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
         try {
           const words = countWords(script);
           const target = bound(Math.round(words / voiceInfo.duration * duration * 0.96), narrationWords(duration), Math.round(duration * 3));
-          const expanded = await rewriteNarration(keys, {...moment, script}, lines, target, signal);
+          const expanded = await rewriteNarration(keys, {...moment, script}, lines, target, signal, project.episode);
           if (countWords(expanded) > words) {
             await narrateSpeech(expanded, expandedVoice, options.voice, keys, signal);
             checkPaused(signal);
@@ -248,7 +252,8 @@ export async function runProject(project: Project, keys: Credentials, update: Up
     throw new Error('Free up storage before creating shorts.');
   }
   const momentsPath = directory + '/english-moments' + (project.momentSearch ? '-' + project.momentSearch.id : '') + '.json';
-  let moments = await jsonRead<Moment[]>(momentsPath);
+  const cached = await jsonRead<Moment[] | {moments: Moment[]; context: string}>(momentsPath);
+  let moments = Array.isArray(cached) ? cached : cached?.moments;
   let transcript = await readSavedTranscript(project);
   if (!transcript) {
     if (project.momentSearch) throw new Error('The saved transcript is unavailable. Import the episode again to create a transcript.');
@@ -258,6 +263,16 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   checkPaused(signal);
   update(0, 30, 'Audio extraction complete', {percent: project.hasAudio ? 100 : 'skipped'});
   update(1, 30, 'Transcript ready', {percent: project.hasAudio ? 100 : 'skipped'});
+  if (project.episode && !project.episode.summary && !project.episode.lookupAttempted) {
+    update(2, 30, 'Looking up episode context', {percent: 0, waiting: true});
+    const episode = await resolveEpisode(project.episode, keys, signal);
+    project = {...project, episode};
+    await checkpoint(project);
+  }
+  const context = episodePrompt(project.episode);
+  const reviewFrames = keys.provider === 'Gemini' && Boolean(project.settings.reviewFrames);
+  const refine = reviewFrames || Boolean(project.settings.narration && (project.settings.momentTypes?.length || project.episode));
+  const newSelection = !moments;
   if (!moments) {
     let cuts = await jsonRead<number[]>(directory + '/cuts.json');
     const needsScan = !cuts && (keys.provider !== 'Gemini' || transcript.segments.length < Math.max(12, project.settings.count * 3));
@@ -268,17 +283,21 @@ export async function runProject(project: Project, keys: Credentials, update: Up
       await jsonWrite(directory + '/cuts.json', cuts);
     }
     const stepBase = needsScan ? 50 : 0;
-    const reviewFrames = keys.provider === 'Gemini' && Boolean(project.settings.reviewFrames);
-    const refine = reviewFrames || Boolean(project.settings.narration && project.settings.momentTypes?.length);
     const rankingEnd = refine ? 78 : 100;
     moments = await chooseMoments(transcript.segments, cuts ?? [], project.duration, project.settings, keys,
       (fraction, detail, waiting) => update(2, 42 + Math.round((refine ? 9 : 13) * fraction), detail, {
         percent: stepBase + Math.round((rankingEnd - stepBase) * fraction), waiting,
-      }), signal);
+      }), signal, project.episode);
     if (!moments.length) throw new Error(project.settings.momentTypes?.length
       ? 'No scenes matched the selected moment types. Try different types or leave them unselected.'
       : 'No usable scenes were identified. Try a source with clear dialogue.');
-    if (refine) {
+    moments = moments.map((moment, index) => ({ ...moment, id: firstClipId + index }));
+  }
+  if (!moments) throw new Error('Could not load selected moments.');
+  const contextChanged = Boolean(context && (Array.isArray(cached) ? '' : cached?.context) !== context);
+  if (newSelection || contextChanged) {
+    const pending = moments.filter(moment => !project.clips.some(clip => clip.id === moment.id));
+    if (refine && pending.length) {
       if (reviewFrames) update(2, 52, 'Sampling frames from shortlisted scenes', {percent: 80});
       const loadFrames = async (moment: Moment) => {
         let frames: {at: number; path: string}[] = [];
@@ -293,12 +312,13 @@ export async function runProject(project: Project, keys: Credentials, update: Up
           await Promise.all(frames.map(frame => remove(frame.path)));
         }
       };
-      moments = await refineMomentScripts(keys, moments, transcript.segments, project.settings.narration, withFrames =>
+      const updated = await refineMomentScripts(keys, pending, transcript.segments, project.settings.narration, withFrames =>
         update(2, 53, withFrames ? 'Checking scene frames and transcript with Gemini' : 'Refining scripts from the scene transcripts',
-          {percent: 90, waiting: keys.provider !== 'Local'}), reviewFrames ? loadFrames : undefined, signal);
+          {percent: 90, waiting: keys.provider !== 'Local'}), reviewFrames ? loadFrames : undefined, signal, project.episode);
+      const byId = new Map(updated.map(moment => [moment.id, moment]));
+      moments = moments.map(moment => byId.get(moment.id) ?? moment);
     }
-    moments = moments.map((moment, index) => ({ ...moment, id: firstClipId + index }));
-    await jsonWrite(momentsPath, moments);
+    await jsonWrite(momentsPath, {moments, context});
   }
   update(2, 55, 'Key moments selected', {percent: 100});
   const failures: string[] = [];

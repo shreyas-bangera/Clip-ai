@@ -8,12 +8,14 @@ import { importVideo, pickVideo, preferences, videoLink, type VideoSource } from
 import { remove, work } from '../services/video/device';
 import { bytes, time } from '../utils/format';
 import { useStudio } from '../store';
+import { EpisodeDetails } from '../components/EpisodeDetails';
 import { OptionsForm } from '../components/Options';
 import { Button, c, Choices, Header, Icon, Page, s } from '../components/ui';
 
 export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>) {
   const [options, setOptions] = useState(defaults);
   const [project, setProject] = useState<Project>();
+  const [episodeForm, setEpisodeForm] = useState(false);
   const [link, setLink] = useState('');
   const [showLink, setShowLink] = useState(false);
   const [error, setError] = useState('');
@@ -55,8 +57,16 @@ export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>)
         <Choices values={project.audioTracks.map(track => track.index)} selected={project.audioTrack ?? 0}
           label={index => project.audioTracks![index].label} onSelect={audioTrack => setProject({ ...project, audioTrack })}/>
       </View>}
+      {project.episode && <Text style={s.small}>{project.episode.title} · S{project.episode.season} E{project.episode.number}</Text>}
+      {episodeForm ? <EpisodeDetails initial={project.episode} onCancel={() => setEpisodeForm(false)}
+        onSave={async episode => {
+          const updated = {...project, episode};
+          await studio.put(updated);
+          setProject(updated);
+          setEpisodeForm(false);
+        }}/> : <Button label="Drama & episode" variant="outline" icon="magnify" onPress={() => setEpisodeForm(true)}/>}
       <OptionsForm value={options} change={setOptions}/>
-      <Button label={'Create ' + options.count + ' shorts'} icon="creation" disabled={Boolean(studio.active)} onPress={() => {
+      <Button label={'Create ' + options.count + ' shorts'} icon="creation" disabled={Boolean(studio.active) || episodeForm} onPress={() => {
         navigation.replace('Project', { id: project.id });
         studio.start(project, options);
       }}/>

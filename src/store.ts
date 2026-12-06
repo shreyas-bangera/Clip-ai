@@ -1,6 +1,7 @@
 import { Alert, PermissionsAndroid, Platform } from 'react-native';
 import { create } from 'zustand';
 import type { Clip, Moment, Options, Project } from './types';
+import { resolveEpisode } from './services/episode';
 import { checkPaused, ProcessingPaused } from './services/pause';
 import { progressDeadline } from './utils/format';
 import { deleteProject, getCredentials, listProjects, saveProject } from './services/project';
@@ -120,6 +121,11 @@ export const useStudio = create<Store>((set, get) => ({
       const keys = await getCredentials();
       await notificationPermission();
       await device.progress('Updating clip', 0);
+      if (rewrite && project.episode && !project.episode.summary && !project.episode.lookupAttempted) {
+        set({ progress: { stage: 3, percent: 0, detail: 'Looking up episode context', waiting: true } });
+        project = {...project, episode: await resolveEpisode(project.episode, keys)};
+        await get().put(project);
+      }
       const reuseVoice = !voiceOnly && old.script === moment.script && old.voice === edit.voice;
       const updated = await renderClip(project, moment, keys, await loadTranscript(project), (stage, percent, detail, status) => {
         set({ progress: { stage, percent, detail, ...stepProgress(get().progress, stage, status) } });

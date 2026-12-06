@@ -56,7 +56,7 @@ export type Credentials = {
   openAIModel?: string;
   geminiModel?: string;
 };
-export type Caption = { start: number; end: number; text: string };
+export type Caption = { start: number; end: number; text: string; speaker?: string };
 export type Transcript = { segments: Caption[]; words: Caption[] };
 export type Moment = {
   id: number; title: string; start: number; end: number; score: number;
@@ -67,6 +67,12 @@ export type Clip = Moment & {
   file: string; thumbnail: string; voice: Voice; subtitleStyle: SubtitleStyle;
   subtitlePosition: 'Lower' | 'Middle'; snippet: string; muteOriginalAudio?: boolean;
 };
+export type EpisodeContext = {
+  title: string; season: number; number: number; showId?: number;
+  summary?: string; characters?: string[]; sources?: {label: string; url: string}[];
+  lookupAttempted?: boolean;
+};
+
 export type Project = {
   id: string; name: string; source: string; duration: number; size: number;
   width: number; height: number; hasAudio: boolean; created: number;
@@ -74,5 +80,6 @@ export type Project = {
   settings: Options; status: 'processing' | 'paused' | 'ready'; clips: Clip[];
   error?: string;
   processingMs?: number;
+  episode?: EpisodeContext;
   momentSearch?: {id: string; firstClipId: number};
 };

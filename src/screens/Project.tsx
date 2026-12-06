@@ -6,6 +6,7 @@ import { useStudio } from '../store';
 import { hasSavedTranscript, steps } from '../services/pipeline';
 import { work } from '../services/video/device';
 import type { Options } from '../types';
+import { EpisodeDetails } from '../components/EpisodeDetails';
 import { MomentSearchOptions } from '../components/Options';
 import { bytes, time } from '../utils/format';
 import { Button, c, Empty, Header, Icon, Page, s } from '../components/ui';
@@ -33,6 +34,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
 
   const [canSearch, setCanSearch] = useState(false);
   const [search, setSearch] = useState<Options>();
+  const [episodeForm, setEpisodeForm] = useState(false);
   const running = Boolean(progress);
   const projectId = project?.id;
   const source = project?.source;
@@ -48,7 +50,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
     return () => { current = false; };
   }, [projectId, source, running]);
 
-  useEffect(() => { setSearch(undefined); }, [projectId]);
+  useEffect(() => { setSearch(undefined); setEpisodeForm(false); }, [projectId]);
 
   if (!project) return <Page><Header title="Project" back={navigation.goBack}/><Empty title="Project unavailable" detail="Open another project from your library."/></Page>;
 
@@ -75,6 +77,13 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       <View style={{ flex: 1, gap: 4 }}><Text style={s.title} numberOfLines={2}>{project.name}</Text>
         <Text style={s.small}>{time(project.duration)} · {bytes(project.size)} · {project.settings.style}</Text></View>
     </View></View>
+    {project.episode && <Text style={s.small}>{project.episode.title} · S{project.episode.season} E{project.episode.number}</Text>}
+    {!progress && (episodeForm ? <EpisodeDetails initial={project.episode} disabled={Boolean(studio.active)}
+      onCancel={() => setEpisodeForm(false)} onSave={async episode => {
+        await studio.put({...project, episode});
+        setEpisodeForm(false);
+      }}/> : <Button label="Drama & episode" variant="outline" icon="magnify" disabled={Boolean(studio.active)}
+      onPress={() => setEpisodeForm(true)}/>)}
     {progress && <View style={s.panel}>
       <View style={s.between}><Text style={[s.title, { flex: 1 }]}>{steps[progress.stage]}</Text><Text style={styles.percent}>{progress.percent}%</Text></View>
       <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: progress.percent }} style={styles.track}>
@@ -110,7 +119,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
         <Text style={s.small}>{time(progress.preview.start)} – {time(progress.preview.end)} in episode</Text>
       </View>}
     </View>}
-    {!progress && !search && project.status === 'paused' && <View style={s.panel}>
+    {!progress && !search && !episodeForm && project.status === 'paused' && <View style={s.panel}>
       <Text style={s.title}>{project.error ? 'Processing paused' : 'Ready to create shorts'}</Text>
       {!!project.error && <Text selectable style={[s.body, { color: c.warn }]}>{project.error}</Text>}
       <Button label={project.error ? 'Resume processing' : 'Create shorts'} icon="play" disabled={Boolean(studio.active)}
@@ -119,7 +128,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
         <Button label="Transcription settings" variant="outline" onPress={() => navigation.navigate('Studio', {screen: 'Settings'})}/>}
 
     </View>}
-    {(canSearch || Boolean(progress && progress.stage >= 2)) && (search ? <View style={s.panel}>
+    {!episodeForm && (canSearch || Boolean(progress && progress.stage >= 2)) && (search ? <View style={s.panel}>
       <Text style={s.title}>Find new moments</Text>
       <Text style={s.small}>Reuse this episode and its saved transcript. Your earlier shorts stay in this project.</Text>
       <MomentSearchOptions value={search} change={setSearch}/>
