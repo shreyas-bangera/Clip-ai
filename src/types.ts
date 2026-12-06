@@ -58,4 +58,5 @@ export type Project = {
   audioTrack?: number; audioTracks?: {index: number; label: string}[];
   settings: Options; status: 'processing' | 'paused' | 'ready'; clips: Clip[];
   error?: string;
+  processingMs?: number;
 };

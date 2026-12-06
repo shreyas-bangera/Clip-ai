@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { Routes } from '../navigation';
 import { useStudio } from '../store';
@@ -8,20 +8,20 @@ import { work } from '../services/video/device';
 import { bytes, time } from '../utils/format';
 import { Button, c, Empty, Header, Icon, Page, s } from '../components/ui';
 
-function ProgressDetail({ detail, deadline }: { detail: string; deadline?: number }) {
+function ProcessingTime({ startedAt, deadline, previousMs }: { startedAt?: number; deadline?: number; previousMs: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!deadline) return;
+    if (startedAt === undefined) return;
     setNow(Date.now());
-    const timer = setInterval(() => {
-      const current = Date.now();
-      setNow(current);
-      if (current >= deadline) clearInterval(timer);
-    }, 1000);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [deadline]);
-  const remaining = deadline ? Math.ceil((deadline - Math.max(now, Date.now())) / 1000) : 0;
-  return <Text style={s.body}>{detail}{remaining > 0 ? ' · About ' + time(remaining) + ' left' : ''}</Text>;
+  }, [startedAt]);
+  if (startedAt === undefined) return null;
+  const current = Math.max(now, Date.now());
+  const elapsed = time((previousMs + Math.max(0, current - startedAt)) / 1000);
+  const remaining = deadline ? Math.ceil((deadline - current) / 1000) : 0;
+  const total = deadline && remaining > 0 ? time((previousMs + deadline - startedAt) / 1000) : undefined;
+  return <Text style={s.small}>Elapsed {elapsed}{total ? ' · About ' + time(remaining) + ' left · Est. total ' + total : ''}</Text>;
 }
 
 export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Routes, 'Project'>) {
@@ -51,13 +51,31 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: progress.percent }} style={styles.track}>
         <View style={[styles.bar, { width: `${Math.max(2, progress.percent)}%` as const }]}/>
       </View>
-      <ProgressDetail detail={progress.detail} deadline={progress.deadline}/>
-      <Text style={s.small}>You can leave this screen while ClipAI works.</Text>
-      {steps.slice(0, -1).map((step, i) => <View key={step} style={s.row}><Icon size={18}
-        name={i < progress.stage ? 'check-circle' : i === progress.stage ? 'progress-clock' : 'circle-outline'}
-        color={i < progress.stage ? c.green : i === progress.stage ? c.accent : c.muted}/>
-        <Text style={[s.small, i === progress.stage && { color: c.text }]}>{step}</Text>
-      </View>)}
+      <View style={s.row}>
+        {progress.waiting && <ActivityIndicator size="small" color={c.accent}/>}
+        <Text style={[s.body, {flex: 1}]} accessibilityLiveRegion="polite">{progress.detail}</Text>
+      </View>
+      <ProcessingTime startedAt={progress.startedAt} deadline={progress.deadline} previousMs={progress.previousMs ?? 0}/>
+      {steps.slice(0, -1).map((step, index) => {
+        const value = progress.steps?.[index];
+        const active = index === progress.stage;
+        const done = value === 100;
+        return <View key={step} style={s.between}>
+          <View style={[s.row, {flex: 1}]}>
+            <Icon size={18} name={done ? 'check-circle' : active ? 'progress-clock' : 'circle-outline'}
+              color={done ? c.green : active ? c.accent : c.muted}/>
+            <Text style={[s.small, active && {color: c.text}]}>{step}</Text>
+          </View>
+          <Text style={s.small}>{value === 'skipped' ? 'Skipped' : String(value ?? 0) + '%'}</Text>
+        </View>;
+      })}
+      {progress.preview && <View style={{gap: 6}}>
+        <Text style={s.title}>Scene preview</Text>
+        {progress.preview.image && <Image source={{uri: 'file://' + progress.preview.image}}
+          resizeMode="contain" style={{width: '100%', aspectRatio: 16 / 9, borderRadius: 10}}/>}
+        <Text style={s.body}>{progress.preview.title}</Text>
+        <Text style={s.small}>{time(progress.preview.start)} – {time(progress.preview.end)} in episode</Text>
+      </View>}
     </View>}
     {!progress && project.status === 'paused' && <View style={s.panel}>
       <Text style={s.title}>{project.error ? 'Processing paused' : 'Ready to create shorts'}</Text>
@@ -65,6 +83,8 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       <Button label={project.error ? 'Resume processing' : 'Create shorts'} icon="play" disabled={Boolean(studio.active)}
         onPress={() => studio.start(project, project.settings)}/>
     </View>}
+    {!progress && project.status === 'ready' && project.processingMs !== undefined &&
+      <Text style={s.small}>Total processing time {time(project.processingMs / 1000)}</Text>}
     {!progress && project.status === 'ready' && project.error && <Text style={s.body}>{project.error}</Text>}
     {!!project.clips.length && <>
       <View style={s.between}><Text style={s.headerText}>{project.clips.length} {project.clips.length === 1 ? 'short' : 'shorts'}</Text>

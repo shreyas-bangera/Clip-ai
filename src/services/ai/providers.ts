@@ -33,7 +33,9 @@ export async function request(url: string, init: RequestInit, attempts = 3, time
       }
       failure = new TemporaryError('The provider is busy or rate limited. Resume when it is available (HTTP ' + response.status + ').');
     } catch (error) {
-      if (!(error instanceof TypeError) && !(error instanceof Error && error.name === 'AbortError')) throw error;
+      if (error instanceof Error && error.name === 'AbortError') {
+        failure = new TemporaryError('The provider did not respond in time. Resume processing to try again.');
+      } else if (!(error instanceof TypeError)) throw error;
     } finally {
       clearTimeout(timeout);
     }
@@ -61,7 +63,7 @@ export async function transcribe(path: string, progress?: (value: number) => voi
   }
 }
 
-export async function chat(keys: Credentials, instruction: string, input: string): Promise<string> {
+export async function chat(keys: Credentials, instruction: string, input: string, fastGemini = false): Promise<string> {
   const messages = [{role: 'system', content: instruction}, {role: 'user', content: input}];
   if (keys.provider === 'Local') {
     if (!await RNFS.exists(models.Qwen.file)) throw new Error('Download Qwen in Settings or select a hosted provider.');
@@ -71,7 +73,7 @@ export async function chat(keys: Credentials, instruction: string, input: string
       return result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     } finally { await ctx.release(); }
   }
-  return hostedChat(keys, keys.provider, messages);
+  return hostedChat(keys, keys.provider, messages, false, fastGemini);
 }
 
 export async function testHostedConnection(keys: Credentials) {
@@ -81,7 +83,7 @@ export async function testHostedConnection(keys: Credentials) {
 }
 
 async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoints,
-  messages: {role: string; content: string}[], test = false): Promise<string> {
+  messages: {role: string; content: string}[], test = false, fastGemini = false): Promise<string> {
   const key = cloudKey(keys, provider);
   const endpoint = cloudEndpoints[provider];
   const modelConfig = provider === 'OpenRouter' ? undefined : providerModels[provider];
@@ -89,8 +91,8 @@ async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoin
   try {
     const response = await request(endpoint + 'chat/completions', {
       method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
-      body: JSON.stringify({messages, model, temperature: 0.2, ...(test ? {max_tokens: 512} : {})}),
-    }, test ? 1 : 3, test ? 20_000 : undefined);
+      body: JSON.stringify({messages, model, temperature: 0.2, ...(test ? {max_tokens: 512} : {}), ...(fastGemini ? {reasoning_effort: 'low'} : {})}),
+    }, test || fastGemini ? 1 : 3, test ? 20_000 : fastGemini ? 75_000 : undefined);
     const result = await response.json();
     const text = result.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || !text.trim()) throw new Error(provider + ' returned an empty response.');
@@ -98,6 +100,6 @@ async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoin
   } catch (error) {
     if (!test || !(error instanceof Error)) throw error;
     const safeMessage = error.message.split(key).join('[redacted]');
-    throw new Error(safeMessage.replace(/ Reconnect and resume the project\.| Resume when it is available/g, ''));
+    throw new Error(safeMessage.replace(/ Reconnect and resume the project\.| Resume when it is available| Resume processing to try again\./g, ''));
   }
 }
