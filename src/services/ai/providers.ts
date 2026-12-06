@@ -1,7 +1,7 @@
 import RNFS from 'react-native-fs';
 import { initLlama } from 'llama.rn';
 import { initWhisper } from 'whisper.rn';
-import { defaultGroqModel, type Credentials, type Transcript } from '../../types';
+import { providerModels, type Credentials, type Transcript } from '../../types';
 import { models } from '../models';
 
 export class TemporaryError extends Error {}
@@ -51,13 +51,20 @@ export async function chat(keys: Credentials, instruction: string, input: string
       return result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     } finally { await ctx.release(); }
   }
-  const groq = keys.provider === 'Groq';
   const key = keys[keys.provider]?.trim();
   if (!key) throw new Error('Save your ' + keys.provider + ' API key in Settings.');
-  const endpoint = groq ? 'https://api.groq.com/openai/v1/' : 'https://openrouter.ai/api/v1/';
+  const endpoints = {
+    Groq: 'https://api.groq.com/openai/v1/',
+    OpenRouter: 'https://openrouter.ai/api/v1/',
+    OpenAI: 'https://api.openai.com/v1/',
+    Gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+  };
+  const endpoint = endpoints[keys.provider];
+  const modelConfig = keys.provider === 'OpenRouter' ? undefined : providerModels[keys.provider];
+  const model = modelConfig ? (keys[modelConfig.field] ?? modelConfig.defaultModel) : 'nvidia/nemotron-3-ultra-550b-a55b:free';
   const response = await request(endpoint + 'chat/completions', {
     method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
-    body: JSON.stringify({messages, model: groq ? (keys.groqModel ?? defaultGroqModel) : 'nvidia/nemotron-3-ultra-550b-a55b:free', temperature: 0.2}),
+    body: JSON.stringify({messages, model, temperature: 0.2}),
   });
   const result = await response.json();
   if (!result.choices?.[0]?.message?.content) throw new Error(keys.provider + ' returned an empty response.');

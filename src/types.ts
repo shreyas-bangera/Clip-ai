@@ -15,13 +15,27 @@ export const groqModelLabels = {
   'llama-3.1-8b-instant': 'Llama 3.1 8B',
   'llama-3.3-70b-versatile': 'Llama 3.3 70B',
 } as const;
-export type GroqModel = keyof typeof groqModelLabels;
-export const defaultGroqModel: GroqModel = 'openai/gpt-oss-20b';
+export const providerModels = {
+  Groq: { field: 'groqModel', defaultModel: 'openai/gpt-oss-20b', labels: groqModelLabels },
+  OpenAI: { field: 'openAIModel', defaultModel: 'gpt-4.1-mini', labels: {
+    'gpt-4.1-mini': 'GPT-4.1 mini',
+    'gpt-4.1-nano': 'GPT-4.1 nano',
+  } },
+  Gemini: { field: 'geminiModel', defaultModel: 'gemini-3.1-flash-lite', labels: {
+    'gemini-3.1-flash-lite': 'Gemini 3.1 Flash-Lite',
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+  } },
+} as const;
+export const aiProviders = ['Local', 'Groq', 'OpenRouter', 'OpenAI', 'Gemini'] as const;
 export type Credentials = {
-  provider: 'Local' | 'Groq' | 'OpenRouter';
+  provider: typeof aiProviders[number];
   Groq: string;
   OpenRouter: string;
-  groqModel?: GroqModel;
+  OpenAI?: string;
+  Gemini?: string;
+  groqModel?: string;
+  openAIModel?: string;
+  geminiModel?: string;
 };
 export type Caption = { start: number; end: number; text: string };
 export type Transcript = { segments: Caption[]; words: Caption[] };

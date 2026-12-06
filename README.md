@@ -9,7 +9,7 @@ ClipAI takes a video from Android Files or a public download link, selects times
 1. Install the APK on an Android phone. It is signed with a development certificate for sideloading. The bundled native libraries use 4 KB page alignment. Compatibility on devices that use a 16 KB page size depends on Android’s compatibility mode.
 2. Open **Settings → Offline models** and download multilingual Whisper (148 MB). For fully offline scene selection, also download Qwen2.5-1.5B (1.12 GB) and keep **Local** selected. Both downloads verify the model checksum.
 3. For English narration, use **Get RHVoice** in Settings, open RHVoice, and download an English voice.
-4. To use hosted scene selection, choose **Groq** or **OpenRouter**, enter your key and save the connection. For Groq, choose a model before saving. Hosted providers receive translated dialogue and scene-change times. Their free tiers have availability and rate limits.
+4. To use hosted scene selection, choose **Groq**, **OpenRouter**, **OpenAI**, or **Gemini** and enter that provider’s API key. Groq, OpenAI, and Gemini offer model choices. Tap **Save connection**. Hosted providers receive translated dialogue and scene-change times. Their free tiers have availability and rate limits.
 5. Import an episode. For multiple audio tracks, select the original or dub you want. ClipAI starts with the file’s default track, or the first track if none is marked. Whisper detects speech language per 90-second section and translates into English. Rapid language switches can affect accuracy.
 6. Choose the number and length of shorts. With narration enabled, the captions follow the English recap. With narration off, captions show the translated scene dialogue. Export finished clips to **Movies/ClipAI**.
 
@@ -19,6 +19,7 @@ Use Node.js 20 or newer, npm, JDK 17, Android SDK platforms 33 and 35, Build-Too
 
 ```sh
 npm ci --ignore-scripts
+node scripts/patch-whisper-android.cjs
 bash scripts/setup-ffmpeg.sh
 npm run typecheck
 cd android

@@ -7,7 +7,7 @@ import { Button, c, Choices, Header, Page, s, Section } from '../components/ui';
 import { downloadModel, models } from '../services/models';
 import { getCredentials, preferences, saveCredentials, savePreferences, usedSpace } from '../services/project';
 import { useStudio } from '../store';
-import { defaultGroqModel, defaults, groqModelLabels, type Credentials, type GroqModel } from '../types';
+import { aiProviders, defaults, providerModels, type Credentials } from '../types';
 import { bytes } from '../utils/format';
 
 export function Settings() {
@@ -32,21 +32,24 @@ export function Settings() {
     finally { setBusy(''); }
   }
 
+  const modelConfig = keys.provider === 'Local' || keys.provider === 'OpenRouter' ? undefined : providerModels[keys.provider];
+  const modelLabels: Record<string, string> | undefined = modelConfig?.labels;
+
   return <Page>
     <Header title="Settings"/>
     <Section title="AI connections">
       <View style={s.panel}>
         <Text style={s.title}>Scene selection and English scripts</Text>
-        <Choices values={['Local', 'Groq', 'OpenRouter'] as const} selected={keys.provider} onSelect={provider => setKeys({ ...keys, provider })}/>
+        <Choices values={aiProviders} selected={keys.provider} onSelect={provider => setKeys({ ...keys, provider })}/>
         {keys.provider !== 'Local' && <TextInput accessibilityLabel={keys.provider + ' API key'} secureTextEntry autoCapitalize="none" autoCorrect={false}
-          value={keys[keys.provider]} onChangeText={text => setKeys({ ...keys, [keys.provider]: text })}
+          value={keys[keys.provider] ?? ''} onChangeText={text => setKeys({ ...keys, [keys.provider]: text })}
           placeholder={keys.provider + ' API key'} placeholderTextColor={c.muted} style={s.input}/>}
-        {keys.provider === 'Groq' && <>
-          <Text style={s.title}>Groq model</Text>
-          <Choices values={Object.keys(groqModelLabels) as GroqModel[]} selected={keys.groqModel ?? defaultGroqModel}
-            label={model => groqModelLabels[model]} onSelect={groqModel => setKeys({ ...keys, groqModel })}/>
+        {modelConfig && modelLabels && <>
+          <Text style={s.title}>{keys.provider} model</Text>
+          <Choices values={Object.keys(modelLabels)} selected={keys[modelConfig.field] ?? modelConfig.defaultModel}
+            label={model => modelLabels[model]} onSelect={model => setKeys({ ...keys, [modelConfig.field]: model })}/>
         </>}
-        <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives timestamped English dialogue and scene-change times. Free-tier quotas depend on the provider.'}</Text>
+        <Text style={s.small}>{keys.provider === 'Local' ? 'Qwen selects moments on this phone.' : 'The selected service receives timestamped English dialogue and scene-change times. Pricing and usage limits depend on the provider.'}</Text>
         <Button label="Save connection" disabled={!loaded || Boolean(busy)} onPress={() => perform('keys', () => saveCredentials(keys), 'Connection saved.')}/>
       </View>
     </Section>
