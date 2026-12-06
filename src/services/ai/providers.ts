@@ -82,8 +82,25 @@ export async function testHostedConnection(keys: Credentials) {
   await hostedChat(keys, provider, [{role: 'user', content: 'Reply with the word OK.'}], true);
 }
 
+type ImagePart = {type: 'image_url'; image_url: {url: string}};
+type TextPart = {type: 'text'; text: string};
+type ChatMessage = {role: string; content: string | (TextPart | ImagePart)[]};
+
+export async function reviewGeminiScenes(keys: Credentials, instruction: string,
+  scenes: ({frames: {at: number; data: string}[]} & Record<string, unknown>)[]) {
+  const content: (TextPart | ImagePart)[] = [];
+  for (const {frames, ...scene} of scenes) {
+    content.push({type: 'text', text: JSON.stringify(scene)});
+    for (const frame of frames) {
+      content.push({type: 'text', text: 'Scene ' + scene.id + ', still at ' + frame.at.toFixed(1) + ' seconds'});
+      content.push({type: 'image_url', image_url: {url: 'data:image/jpeg;base64,' + frame.data}});
+    }
+  }
+  return hostedChat(keys, 'Gemini', [{role: 'system', content: instruction}, {role: 'user', content}], false, true);
+}
+
 async function hostedChat(keys: Credentials, provider: keyof typeof cloudEndpoints,
-  messages: {role: string; content: string}[], test = false, fastGemini = false): Promise<string> {
+  messages: ChatMessage[], test = false, fastGemini = false): Promise<string> {
   const key = cloudKey(keys, provider);
   const endpoint = cloudEndpoints[provider];
   const modelConfig = provider === 'OpenRouter' ? undefined : providerModels[provider];

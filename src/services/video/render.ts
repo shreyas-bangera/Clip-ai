@@ -6,10 +6,11 @@ export function tempo(speed: number): string {
 }
 
 export function renderArgs(input: {
-  source: string; target: string; from: number; duration: number; hasAudio: boolean; audioTrack?: number;
+  source: string; target: string; from: number; duration: number; hasAudio: boolean; audioTrack?: number; muteOriginalAudio?: boolean;
   faceCenter?: number; voice?: string; voiceSpeed: number; captions?: string; fonts?: string; quality: Options['quality'];
 }) {
   const { source, target, from, duration, voice, voiceSpeed, captions, fonts, hasAudio, quality, faceCenter } = input;
+  const includeOriginal = hasAudio && !input.muteOriginalAudio;
   const endFade = (duration - 0.5).toFixed(3);
   const crop = faceCenter == null ? '' :
     "crop=w='min(iw,trunc(ih*0.7)*2)':h=ih:x='max(0,min(iw-ow,iw*" + faceCenter.toFixed(4) + "-ow/2))',";
@@ -24,11 +25,11 @@ export function renderArgs(input: {
 
   if (voice) {
     filter.push('[1:a:0]' + tempo(voiceSpeed) + ',aformat=channel_layouts=stereo,apad[narration]');
-    if (hasAudio) {
+    if (includeOriginal) {
       filter.push('[0:a:' + (input.audioTrack ?? 0) + ']volume=0.3,aformat=channel_layouts=stereo[original]',
         '[narration][original]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0[a]');
     }
-  } else if (hasAudio) {
+  } else if (includeOriginal) {
     filter.push('[0:a:' + (input.audioTrack ?? 0) + ']afade=t=in:d=0.5,afade=t=out:st=' + endFade + ':d=0.5[a]');
   }
 
@@ -37,7 +38,7 @@ export function renderArgs(input: {
     '-y', '-hide_banner', '-filter_complex_threads', '2', '-ss', String(from), '-i', source,
     ...(voice ? ['-i', voice] : []),
     '-filter_complex', filter.join(';'), '-map', '[v]',
-    ...(voice ? ['-map', hasAudio ? '[a]' : '[narration]'] : hasAudio ? ['-map', '[a]'] : []),
+    ...(voice ? ['-map', includeOriginal ? '[a]' : '[narration]'] : includeOriginal ? ['-map', '[a]'] : []),
     '-t', String(duration), '-c:v', 'libx264', '-preset', quality === 'Fast' ? 'ultrafast' : 'veryfast',
     '-threads', '3', '-pix_fmt', 'yuv420p', '-crf', quality === 'High' ? '18' : '23', '-maxrate', bitrate,
     '-bufsize', bitrate, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-movflags', '+faststart', target,

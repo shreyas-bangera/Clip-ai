@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { Switch, Text, TextInput, View } from 'react-native';
 import Video from 'react-native-video';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
@@ -35,6 +35,7 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     setBusy(voiceOnly ? 'voice' : 'clip');
     try { await studio.regenerate(project, clip, next, {
       voice: next.voice, subtitleStyle: next.subtitleStyle, subtitlePosition: next.subtitlePosition,
+      muteOriginalAudio: next.muteOriginalAudio ?? project.settings.muteOriginalAudio ?? false,
     }, voiceOnly); }
     catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setBusy(''); }
@@ -50,8 +51,15 @@ function EditorContent({ project, clip, navigation }: { project: Project; clip: 
     {!!playerError && <Text style={[s.body, { color: c.warn }]}>{playerError}</Text>}
     <View style={s.panel}>
       <Text style={s.title}>{clip.score}/100 · AI engagement estimate</Text>
+      {!!clip.types?.length && <Text style={s.small}>{clip.types.join(' · ')}</Text>}
       <Text style={s.body}>{clip.reason}</Text>
+      {clip.evidence && <Text style={s.small}>{time(clip.evidence.at)} · {clip.evidence.detail}</Text>}
     </View>
+    {project.hasAudio && <View style={[s.panel, s.between]}>
+      <Text style={s.title}>Mute original audio</Text>
+      <Switch accessibilityLabel="Mute original audio" value={draft.muteOriginalAudio ?? project.settings.muteOriginalAudio ?? false}
+        onValueChange={muteOriginalAudio => setDraft({ ...draft, muteOriginalAudio })}/>
+    </View>}
     <Section title="Title"><TextInput accessibilityLabel="Clip title" value={draft.title} onChangeText={title => setDraft({ ...draft, title })} maxLength={60} style={s.input}/></Section>
     <Section title="Hook"><TextInput accessibilityLabel="Clip hook" value={draft.hook} onChangeText={hook => setDraft({ ...draft, hook })} multiline style={s.input}/></Section>
     {project.settings.narration && <>

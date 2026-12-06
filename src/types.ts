@@ -1,13 +1,26 @@
 export type SubtitleStyle = 'Karaoke' | 'White' | 'Yellow';
 export type Voice = 'Warm' | 'Energetic' | 'Deep' | 'Bright';
+export const momentTypes = {
+  Romance: 'A confession, romantic tension, attraction, or an affectionate turning point.',
+  Jealousy: 'A shift in behavior when a rival gets attention, including silence, awkward deflection, or a guarded reaction.',
+  Funny: 'A joke, awkward misunderstanding, comic reaction, or reversal with a clear payoff.',
+  Emotional: 'Vulnerability, grief, regret, heartbreak, or a meaningful relief.',
+  Heartwarming: 'A small act of care, reconciliation, support, or a reunion.',
+  Conflict: 'A confrontation, betrayal, rivalry, or escalating argument.',
+  'Plot twist': 'A reveal that changes what the audience understands.',
+  Suspense: 'An imminent discovery, risky decision, or tense wait with real stakes.',
+} as const;
+export type MomentType = keyof typeof momentTypes;
 export type Options = {
   count: number; length: number; style: string; voice: Voice; narration: boolean;
   language: 'English' | 'Hindi'; subtitles: boolean; subtitleStyle: SubtitleStyle;
   quality: 'High' | 'Medium' | 'Fast';
+  momentTypes?: MomentType[]; muteOriginalAudio?: boolean; reviewFrames?: boolean;
 };
 export const defaults: Options = {
   count: 5, length: 45, style: 'Drama', voice: 'Warm', narration: true,
   language: 'English', subtitles: true, subtitleStyle: 'Karaoke', quality: 'Medium',
+  momentTypes: [], muteOriginalAudio: false, reviewFrames: false,
 };
 export const groqModelLabels = {
   'openai/gpt-oss-20b': 'GPT-OSS 20B',
@@ -47,10 +60,11 @@ export type Transcript = { segments: Caption[]; words: Caption[] };
 export type Moment = {
   id: number; title: string; start: number; end: number; score: number;
   hook: string; reason: string; script: string; keywords: string[];
+  types?: MomentType[]; evidence?: { at: number; detail: string };
 };
 export type Clip = Moment & {
   file: string; thumbnail: string; voice: Voice; subtitleStyle: SubtitleStyle;
-  subtitlePosition: 'Lower' | 'Middle'; snippet: string;
+  subtitlePosition: 'Lower' | 'Middle'; snippet: string; muteOriginalAudio?: boolean;
 };
 export type Project = {
   id: string; name: string; source: string; duration: number; size: number;

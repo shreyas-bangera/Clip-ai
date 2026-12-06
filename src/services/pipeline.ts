@@ -3,7 +3,7 @@ import type { Caption, Clip, Credentials, Moment, Project, Transcript } from '..
 import { bound } from '../utils/format';
 import { openLocalTranscriber, TemporaryError } from './ai/providers';
 import { narrateSpeech, transcribeSpeech } from './ai/speech';
-import { chooseMoments } from './ai/moments';
+import { chooseMoments, refineMomentScripts } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
 import { renderArgs, subtitleFile, timedWords, tempo } from './video/render';
 
@@ -79,10 +79,10 @@ async function episodeTranscript(project: Project, keys: Credentials, update: Up
   return result;
 }
 
-export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition'>;
+export type Edit = Pick<Clip, 'voice' | 'subtitleStyle' | 'subtitlePosition' | 'muteOriginalAudio'>;
 export async function renderClip(project: Project, moment: Moment, keys: Credentials, transcript: Transcript, update: Update, edit?: Edit, index = 0, total = 1, reuseVoice?: boolean): Promise<Clip> {
   const duration = moment.end - moment.start;
-  const options = { ...project.settings, ...edit };
+  const options = { ...project.settings, ...edit, muteOriginalAudio: edit?.muteOriginalAudio ?? project.settings.muteOriginalAudio };
   const subtitlePosition = edit?.subtitlePosition ?? 'Lower';
   const shortName = project.name.replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 70) || 'Episode';
   const fileName = 'ClipAI_' + shortName + '_Clip' + String(moment.id).padStart(2, '0') + '_' + Math.round(duration) + 's.mp4';
@@ -153,7 +153,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     update(5, base + Math.round(share * 0.2), 'Rendering ' + detail, {percent: completion(index, total)});
     // Android's Noto fonts include fallbacks for names and Hindi captions.
     await ffmpeg(renderArgs({
-      source: project.source, target: draft, from: moment.start, duration, hasAudio: project.hasAudio, audioTrack: project.audioTrack,
+      source: project.source, target: draft, from: moment.start, duration, hasAudio: project.hasAudio, audioTrack: project.audioTrack, muteOriginalAudio: options.muteOriginalAudio,
       faceCenter: faceCenter ?? undefined, voice, voiceSpeed, captions: captions.length ? captionFile : undefined,
       fonts: captions.length ? await device.fonts() : undefined, quality: options.quality,
     }), ms => {
@@ -166,7 +166,7 @@ export async function renderClip(project: Project, moment: Moment, keys: Credent
     update(5, base + Math.round(share), 'Saved ' + detail, {
       percent: completion(index + 1, total), preview: {...preview, image: thumbnail},
     });
-    return { ...moment, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition,
+    return { ...moment, file, thumbnail, voice: options.voice, subtitleStyle: options.subtitleStyle, subtitlePosition, muteOriginalAudio: options.muteOriginalAudio,
       snippet: captions.slice(0, 22).map(line => line.text).join(' ') || lines.slice(0, 2).map(line => line.text).join(' ') };
   } catch (error) {
     await remove(publishDir);
@@ -208,11 +208,34 @@ export async function runProject(project: Project, keys: Credentials, update: Up
       await jsonWrite(directory + '/cuts.json', cuts);
     }
     const stepBase = needsScan ? 50 : 0;
+    const reviewFrames = keys.provider === 'Gemini' && Boolean(project.settings.reviewFrames);
+    const refine = reviewFrames || Boolean(project.settings.narration && project.settings.momentTypes?.length);
+    const rankingEnd = refine ? 78 : 100;
     moments = await chooseMoments(transcript.segments, cuts ?? [], project.duration, project.settings, keys,
-      (fraction, detail, waiting) => update(2, 42 + Math.round(13 * fraction), detail, {
-        percent: stepBase + Math.round((100 - stepBase) * fraction), waiting,
+      (fraction, detail, waiting) => update(2, 42 + Math.round((refine ? 9 : 13) * fraction), detail, {
+        percent: stepBase + Math.round((rankingEnd - stepBase) * fraction), waiting,
       }));
-    if (!moments.length) throw new Error('No usable scenes were identified. Try a source with clear dialogue.');
+    if (!moments.length) throw new Error(project.settings.momentTypes?.length
+      ? 'No scenes matched the selected moment types. Try different types or leave them unselected.'
+      : 'No usable scenes were identified. Try a source with clear dialogue.');
+    if (refine) {
+      if (reviewFrames) update(2, 52, 'Sampling frames from shortlisted scenes', {percent: 80});
+      const loadFrames = async (moment: Moment) => {
+        let frames: {at: number; path: string}[] = [];
+        try {
+          frames = await makeFrames(project.source, moment.start, moment.end, scratch, 2);
+          return await Promise.all(frames.map(async frame => ({ at: frame.at, data: await RNFS.readFile(frame.path, 'base64') })));
+        } catch (error) {
+          console.warn('Could not sample frames for Gemini:', error);
+          return [];
+        } finally {
+          await Promise.all(frames.map(frame => remove(frame.path)));
+        }
+      };
+      moments = await refineMomentScripts(keys, moments, transcript.segments, project.settings.narration, withFrames =>
+        update(2, 53, withFrames ? 'Checking scene frames and transcript with Gemini' : 'Refining scripts from the scene transcripts',
+          {percent: 90, waiting: keys.provider !== 'Local'}), reviewFrames ? loadFrames : undefined);
+    }
     await jsonWrite(directory + '/english-moments.json', moments);
   }
   update(2, 55, 'Key moments selected', {percent: 100});
@@ -240,5 +263,5 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   if (failures.length) throw new Error(failures.join('\n'));
   update(6, 100, 'Shorts are ready');
   await checkpoint({ ...project, status: 'ready', error: moments.length < project.settings.count
-    ? 'Found ' + moments.length + ' distinct moments for this source and clip length.' : undefined });
+    ? 'Found ' + moments.length + (project.settings.momentTypes?.length ? ' moments matching the selected types.' : ' distinct moments for this source and clip length.') : undefined });
 }
