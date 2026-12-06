@@ -1,12 +1,12 @@
 import RNFS from 'react-native-fs';
-import type { Caption, Clip, Credentials, Moment, Project, Transcript } from '../types';
+import { sceneRequestsFor, targetShortCount, type Caption, type Clip, type Credentials, type Moment, type Project, type Transcript } from '../types';
 import { bound } from '../utils/format';
-import { openLocalTranscriber, TemporaryError } from './ai/providers';
+import { cloudKey, openLocalTranscriber, TemporaryError } from './ai/providers';
 import { narrateSpeech, transcribeSpeech, usesLocalWhisper } from './ai/speech';
-import { episodePrompt, resolveEpisode } from './episode';
+import { episodeContextKey, resolveEpisode } from './episode';
 import { checkPaused } from './pause';
 import { countWords, narrationWords, rewriteNarration } from './ai/narration';
-import { chooseMoments, refineMomentScripts } from './ai/moments';
+import { chooseMoments, chooseRequestedScenes, refineMomentScripts } from './ai/moments';
 import { device, ffmpeg, findCuts, makeFrames, probe, remove, temp, work } from './video/device';
 import { narrationSpeed, renderArgs, subtitleFile, timedWords, tempo } from './video/render';
 
@@ -246,7 +246,9 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   await RNFS.mkdir(scratch);
   const firstClipId = project.momentSearch?.firstClipId ?? 1;
   const completedInSearch = project.clips.filter(clip => clip.id >= firstClipId).length;
-  const remaining = Math.max(1, project.settings.count - completedInSearch);
+  const requests = sceneRequestsFor(project.settings);
+  const target = targetShortCount(project.settings);
+  const remaining = Math.max(1, target - completedInSearch);
   const space = await RNFS.getFSInfo();
   if (space.freeSpace < Math.max(300 * 1024 ** 2, remaining * project.settings.length * 1.25 * 1024 ** 2)) {
     throw new Error('Free up storage before creating shorts.');
@@ -254,6 +256,7 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   const momentsPath = directory + '/english-moments' + (project.momentSearch ? '-' + project.momentSearch.id : '') + '.json';
   const cached = await jsonRead<Moment[] | {moments: Moment[]; context: string}>(momentsPath);
   let moments = Array.isArray(cached) ? cached : cached?.moments;
+  if (requests.length && !moments) cloudKey(keys, 'Gemini');
   let transcript = await readSavedTranscript(project);
   if (!transcript) {
     if (project.momentSearch) throw new Error('The saved transcript is unavailable. Import the episode again to create a transcript.');
@@ -265,17 +268,17 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   update(1, 30, 'Transcript ready', {percent: project.hasAudio ? 100 : 'skipped'});
   if (project.episode && !project.episode.summary && !project.episode.lookupAttempted) {
     update(2, 30, 'Looking up episode context', {percent: 0, waiting: true});
-    const episode = await resolveEpisode(project.episode, keys, signal);
+    const episode = await resolveEpisode(project.episode, requests.length && keys.Gemini ? {...keys, provider: 'Gemini'} : keys, signal);
     project = {...project, episode};
     await checkpoint(project);
   }
-  const context = episodePrompt(project.episode);
+  const context = episodeContextKey(project.episode);
   const reviewFrames = keys.provider === 'Gemini' && Boolean(project.settings.reviewFrames);
-  const refine = reviewFrames || Boolean(project.settings.narration && (project.settings.momentTypes?.length || project.episode));
+  const refine = reviewFrames || Boolean(project.settings.narration && (requests.length || project.settings.momentTypes?.length || project.episode));
   const newSelection = !moments;
   if (!moments) {
     let cuts = await jsonRead<number[]>(directory + '/cuts.json');
-    const needsScan = !cuts && (keys.provider !== 'Gemini' || transcript.segments.length < Math.max(12, project.settings.count * 3));
+    const needsScan = !requests.length && !cuts && (keys.provider !== 'Gemini' || transcript.segments.length < Math.max(12, project.settings.count * 3));
     if (needsScan) {
       update(2, 30, 'Scanning the video for scene changes', {percent: 0});
       cuts = await findCuts(project.source, fraction => update(2, 30 + Math.round(12 * fraction),
@@ -284,12 +287,14 @@ export async function runProject(project: Project, keys: Credentials, update: Up
     }
     const stepBase = needsScan ? 50 : 0;
     const rankingEnd = refine ? 78 : 100;
-    moments = await chooseMoments(transcript.segments, cuts ?? [], project.duration, project.settings, keys,
-      (fraction, detail, waiting) => update(2, 42 + Math.round((refine ? 9 : 13) * fraction), detail, {
-        percent: stepBase + Math.round((rankingEnd - stepBase) * fraction), waiting,
-      }), signal, project.episode);
-    if (!moments.length) throw new Error(project.settings.momentTypes?.length
-      ? 'No scenes matched the selected moment types. Try different types or leave them unselected.'
+    const report = (fraction: number, detail: string, waiting?: boolean) => update(2, 42 + Math.round((refine ? 9 : 13) * fraction), detail, {
+      percent: stepBase + Math.round((rankingEnd - stepBase) * fraction), waiting,
+    });
+    moments = requests.length
+      ? await chooseRequestedScenes(transcript.segments, project.duration, project.settings, requests, keys, report, signal, project.episode)
+      : await chooseMoments(transcript.segments, cuts ?? [], project.duration, project.settings, keys, report, signal, project.episode);
+    if (!moments.length) throw new Error(requests.length ? 'Gemini could not match the described scenes. Try adding dialogue, a character name, or a rough timestamp.'
+      : project.settings.momentTypes?.length ? 'No scenes matched the selected moment types. Try different types or leave them unselected.'
       : 'No usable scenes were identified. Try a source with clear dialogue.');
     moments = moments.map((moment, index) => ({ ...moment, id: firstClipId + index }));
   }
@@ -347,6 +352,14 @@ export async function runProject(project: Project, keys: Credentials, update: Up
   await remove(scratch);
   if (failures.length) throw new Error(failures.join('\n'));
   update(6, 100, 'Shorts are ready');
-  await checkpoint({ ...project, status: 'ready', error: moments.length < project.settings.count
-    ? 'Found ' + moments.length + (project.settings.momentTypes?.length ? ' moments matching the selected types.' : ' distinct moments for this source and clip length.') : undefined });
+  const matched = new Set(moments.map(moment => moment.sceneRequestId));
+  const missing = requests.length
+    ? requests.flatMap((_, index) => matched.has(index + 1) ? [] : [index + 1])
+    : [];
+  await checkpoint({ ...project, status: 'ready', error: missing.length
+    ? 'No reliable match for scene ' + missing.join(', ') + '.'
+    : moments.length < target
+      ? 'Found ' + moments.length + (project.settings.momentTypes?.length
+        ? ' moments matching the selected types.' : ' distinct moments for this source and clip length.')
+      : undefined });
 }

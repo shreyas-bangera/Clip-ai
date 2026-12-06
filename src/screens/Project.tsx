@@ -5,7 +5,7 @@ import type { Routes } from '../navigation';
 import { useStudio } from '../store';
 import { hasSavedTranscript, steps } from '../services/pipeline';
 import { work } from '../services/video/device';
-import type { Options } from '../types';
+import { targetShortCount, type Options } from '../types';
 import { EpisodeDetails } from '../components/EpisodeDetails';
 import { MomentSearchOptions } from '../components/Options';
 import { bytes, time } from '../utils/format';
@@ -133,7 +133,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
       <Text style={s.small}>Reuse this episode and its saved transcript. Your earlier shorts stay in this project.</Text>
       <MomentSearchOptions value={search} change={setSearch}/>
       {running && <Text style={s.small}>Pause this run or wait for it to finish before starting the new search.</Text>}
-      <Button label={'Create up to ' + search.count + ' new ' + (search.count === 1 ? 'short' : 'shorts')} icon="play"
+      <Button label={'Create up to ' + targetShortCount(search) + ' new ' + (targetShortCount(search) === 1 ? 'short' : 'shorts')} icon="play"
         disabled={Boolean(studio.active)} onPress={() => {
           setSearch(undefined);
           void studio.start(project, search, true);
@@ -163,6 +163,7 @@ export function ProjectScreen({ navigation, route }: NativeStackScreenProps<Rout
           </View>
           <View style={{ padding: 10, gap: 5 }}>
             <Text numberOfLines={2} style={s.title}>{clip.title}</Text>
+            {clip.sceneRequestId !== undefined && <Text style={s.small}>Requested scene {clip.sceneRequestId}</Text>}
             <Text numberOfLines={2} style={s.small}>{clip.hook}</Text>
             {!!clip.snippet && <Text numberOfLines={2} style={[s.small, { fontSize: 11 }]}>{clip.snippet}</Text>}
           </View>

@@ -15,11 +15,29 @@ const open = async () => {
 };
 const database = () => connection ??= open().catch(error => { connection = undefined; throw error; });
 
+type ProjectNotes = {summary?: string; sceneRequests?: string[]};
+type StoredProject = Project & {notesFile?: string};
+const notesSnapshots = new Map<string, {serialized: string; file: string}>();
+
+async function restoreNotes(stored: StoredProject): Promise<Project> {
+  const {notesFile, ...project} = stored;
+  if (!notesFile) return project;
+  try {
+    const serialized = await RNFS.readFile(notesFile);
+    const notes = JSON.parse(serialized) as ProjectNotes;
+    notesSnapshots.set(project.id, {serialized, file: notesFile});
+    return {...project, episode: project.episode ? {...project.episode, summary: notes.summary} : undefined,
+      settings: {...project.settings, sceneRequests: notes.sceneRequests}};
+  } catch {
+    return {...project, status: 'paused', error: 'Saved episode notes could not be read. Reopen Drama & episode or Find new moments to enter them again.'};
+  }
+}
+
 export async function listProjects(): Promise<Project[]> {
   const [result] = await (await database()).executeSql('SELECT data FROM projects ORDER BY created DESC');
   const projects: Project[] = [];
   for (let i = 0; i < result.rows.length; i++) {
-    const project: Project = JSON.parse(result.rows.item(i).data);
+    const project = await restoreNotes(JSON.parse(result.rows.item(i).data));
     if (project.status === 'processing') {
       project.status = 'paused';
       project.error = 'Processing was interrupted. Resume to continue from the last checkpoint.';
@@ -29,11 +47,34 @@ export async function listProjects(): Promise<Project[]> {
   return projects;
 }
 export async function saveProject(project: Project) {
-  await (await database()).executeSql('INSERT OR REPLACE INTO projects (id, created, data) VALUES (?, ?, ?)',
-    [project.id, project.created, JSON.stringify(project)]);
+  const previous = notesSnapshots.get(project.id);
+  const notes = JSON.stringify({summary: project.episode?.summary, sceneRequests: project.settings.sceneRequests});
+  let saved: StoredProject = project;
+  let created: string | undefined;
+  if (notes.length > 64_000) {
+    const file = previous?.serialized === notes ? previous.file :
+      work(project.id) + '/notes-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.json';
+    if (file !== previous?.file) {
+      await RNFS.writeFile(file, notes);
+      created = file;
+    }
+    saved = {...project, notesFile: file, episode: project.episode ? {...project.episode, summary: undefined} : undefined,
+      settings: {...project.settings, sceneRequests: undefined}};
+  }
+  try {
+    await (await database()).executeSql('INSERT OR REPLACE INTO projects (id, created, data) VALUES (?, ?, ?)',
+      [project.id, project.created, JSON.stringify(saved)]);
+  } catch (error) {
+    if (created) await remove(created).catch(() => {});
+    throw error;
+  }
+  if (saved.notesFile) notesSnapshots.set(project.id, {serialized: notes, file: saved.notesFile});
+  else notesSnapshots.delete(project.id);
+  if (previous && previous.file !== saved.notesFile) await remove(previous.file).catch(() => {});
 }
 export async function deleteProject(project: Project) {
   await (await database()).executeSql('DELETE FROM projects WHERE id = ?', [project.id]);
+  notesSnapshots.delete(project.id);
   await remove(work(project.id));
 }
 export async function preferences() {

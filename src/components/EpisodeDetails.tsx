@@ -13,6 +13,8 @@ export function EpisodeDetails({ initial, disabled, onSave, onCancel }: {
   const [season, setSeason] = useState(String(initial?.season ?? 1));
   const [episode, setEpisode] = useState(initial ? String(initial.number) : '');
   const [summary, setSummary] = useState(initial?.summary ?? '');
+  const [manualSummary, setManualSummary] = useState(initial?.summaryOrigin === 'manual' ||
+    Boolean(initial?.summary && !initial.summaryOrigin && !initial.sources?.length));
   const [details, setDetails] = useState(initial);
   const [showId, setShowId] = useState(initial?.showId);
   const [matches, setMatches] = useState<DramaResult[]>([]);
@@ -24,7 +26,7 @@ export function EpisodeDetails({ initial, disabled, onSave, onCancel }: {
     details.number === Number(episode) && details.showId === showId ? details : undefined;
   const draft = (): EpisodeContext => ({
     ...currentDetails, title: title.trim(), season: Number(season), number: Number(episode), showId,
-    summary: summary.trim() || undefined,
+    summary: summary.trim() || undefined, summaryOrigin: summary.trim() ? (manualSummary ? 'manual' : 'lookup') : undefined,
   });
 
   async function perform(action: string, task: () => Promise<void>) {
@@ -37,7 +39,7 @@ export function EpisodeDetails({ initial, disabled, onSave, onCancel }: {
 
   function changeIdentity() {
     setDetails(undefined);
-    setSummary('');
+    if (!manualSummary) setSummary('');
     setMessage('');
   }
 
@@ -71,11 +73,12 @@ export function EpisodeDetails({ initial, disabled, onSave, onCancel }: {
         setShowId(found.showId);
         setDetails(found);
         setSummary(found.summary ?? '');
+        setManualSummary(found.summaryOrigin === 'manual');
         setMessage(found.summary ? 'Episode summary found.' : 'No episode summary found. You can add your own summary below.');
       })}/>
     <TextInput accessibilityLabel="Episode summary" placeholder="Episode summary or character notes (optional)"
-      placeholderTextColor={c.muted} multiline maxLength={2200} style={[s.input, {minHeight: 82, textAlignVertical: 'top'}]}
-      editable={!busy && !disabled} value={summary} onChangeText={setSummary}/>
+      placeholderTextColor={c.muted} multiline style={[s.input, {minHeight: 82, textAlignVertical: 'top'}]}
+      editable={!busy && !disabled} value={summary} onChangeText={value => { setSummary(value); setManualSummary(true); }}/>
     {!!currentDetails?.characters?.length && <Text style={s.small}>{currentDetails.characters.join(' · ')}</Text>}
     {currentDetails?.sources?.map(source => <View key={source.url}>
       <Text style={[s.small, {color: c.accent}]} accessibilityRole="link"

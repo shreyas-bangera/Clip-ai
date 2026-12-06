@@ -3,7 +3,7 @@ import { ActivityIndicator, Image, Pressable, StyleSheet, Text, TextInput, View 
 import DocumentPicker from 'react-native-document-picker';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { Routes } from '../navigation';
-import { defaults, type Project } from '../types';
+import { defaults, targetShortCount, type Project } from '../types';
 import { importVideo, pickVideo, preferences, videoLink, type VideoSource } from '../services/project';
 import { remove, work } from '../services/video/device';
 import { bytes, time } from '../utils/format';
@@ -65,8 +65,8 @@ export function Import({ navigation }: NativeStackScreenProps<Routes, 'Import'>)
           setProject(updated);
           setEpisodeForm(false);
         }}/> : <Button label="Drama & episode" variant="outline" icon="magnify" onPress={() => setEpisodeForm(true)}/>}
-      <OptionsForm value={options} change={setOptions}/>
-      <Button label={'Create ' + options.count + ' shorts'} icon="creation" disabled={Boolean(studio.active) || episodeForm} onPress={() => {
+      <OptionsForm value={options} change={setOptions} showSceneRequests/>
+      <Button label={'Create ' + targetShortCount(options) + (targetShortCount(options) === 1 ? ' short' : ' shorts')} icon="creation" disabled={Boolean(studio.active) || episodeForm} onPress={() => {
         navigation.replace('Project', { id: project.id });
         studio.start(project, options);
       }}/>

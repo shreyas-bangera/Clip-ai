@@ -15,13 +15,16 @@ export type Options = {
   count: number; length: number; style: string; voice: Voice; narration: boolean;
   language: 'English' | 'Hindi'; subtitles: boolean; subtitleStyle: SubtitleStyle;
   quality: 'High' | 'Medium' | 'Fast';
-  momentTypes?: MomentType[]; muteOriginalAudio?: boolean; reviewFrames?: boolean;
+  momentTypes?: MomentType[]; muteOriginalAudio?: boolean; reviewFrames?: boolean; sceneRequests?: string[];
 };
 export const defaults: Options = {
   count: 5, length: 45, style: 'Drama', voice: 'Warm', narration: true,
   language: 'English', subtitles: true, subtitleStyle: 'Karaoke', quality: 'Medium',
   momentTypes: [], muteOriginalAudio: false, reviewFrames: false,
 };
+export const sceneRequestsFor = (options: Options) => (options.sceneRequests ?? []).map(value => value.trim()).filter(Boolean);
+export const targetShortCount = (options: Options) => sceneRequestsFor(options).length || options.count;
+
 export const groqModelLabels = {
   'openai/gpt-oss-20b': 'GPT-OSS 20B',
   'openai/gpt-oss-120b': 'GPT-OSS 120B',
@@ -61,7 +64,7 @@ export type Transcript = { segments: Caption[]; words: Caption[] };
 export type Moment = {
   id: number; title: string; start: number; end: number; score: number;
   hook: string; reason: string; script: string; keywords: string[];
-  types?: MomentType[]; evidence?: { at: number; detail: string };
+  types?: MomentType[]; sceneRequestId?: number; evidence?: { at: number; detail: string };
 };
 export type Clip = Moment & {
   file: string; thumbnail: string; voice: Voice; subtitleStyle: SubtitleStyle;
@@ -69,7 +72,7 @@ export type Clip = Moment & {
 };
 export type EpisodeContext = {
   title: string; season: number; number: number; showId?: number;
-  summary?: string; characters?: string[]; sources?: {label: string; url: string}[];
+  summary?: string; summaryOrigin?: 'manual' | 'lookup'; characters?: string[]; sources?: {label: string; url: string}[];
   lookupAttempted?: boolean;
 };
 

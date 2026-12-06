@@ -23,7 +23,7 @@ export async function rewriteNarration(keys: Credentials, moment: Moment, dialog
     existingScript: moment.script,
     dialogue,
   });
-  const response = await chat(keys, instruction, episodePrompt(episode) + input, keys.provider === 'Gemini', signal);
+  const response = await chat(keys, instruction, episodePrompt(episode, dialogue.map(line => line.text).join(' ')) + input, keys.provider === 'Gemini', signal);
   checkPaused(signal);
   const {script} = JSON.parse(response);
   if (typeof script !== 'string' || !script.trim()) throw new Error('The provider did not return an updated narration script.');

@@ -1,19 +1,21 @@
 import React from 'react';
-import { Pressable, Switch, Text, View } from 'react-native';
-import { momentTypes, type MomentType, type Options } from '../types';
+import { Pressable, Switch, Text, TextInput, View } from 'react-native';
+import { momentTypes, sceneRequestsFor, type MomentType, type Options } from '../types';
 import { Button, c, Choices, s, Section } from './ui';
 
 export const voices = ['Warm', 'Energetic', 'Deep', 'Bright'] as const;
 export const styles = ['Karaoke', 'White', 'Yellow'] as const;
 
-type Props = { value: Options; change: (options: Options) => void };
+type Props = { value: Options; change: (options: Options) => void; showSceneRequests?: boolean };
 
-export function MomentSearchOptions({value, change}: Props) {
+export function MomentSearchOptions({value, change, showSceneRequests = true}: Props) {
   const selectedTypes = value.momentTypes ?? [];
+  const requests = value.sceneRequests ?? [];
+  const requested = showSceneRequests ? sceneRequestsFor(value).length : 0;
   return <View style={{gap: 18}}>
-    <Section title="Number of shorts">
+    {!requested && <Section title="Number of shorts">
       <Choices values={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]} selected={value.count} onSelect={count => change({ ...value, count })}/>
-    </Section>
+    </Section>}
     <Section title="Clip length">
       <Choices values={[30, 45, 60]} selected={value.length} label={length => length + ' sec'} onSelect={length => change({ ...value, length })}/>
       <View style={s.between}>
@@ -22,7 +24,7 @@ export function MomentSearchOptions({value, change}: Props) {
         <Button label="+1 sec" variant="outline" disabled={value.length >= 60} onPress={() => change({ ...value, length: value.length + 1 })}/>
       </View>
     </Section>
-    <Section title="Moment types">
+    {!requested && <Section title="Moment types">
       <Text style={s.small}>Choose any combination. With none selected, ClipAI looks for all types.</Text>
       <View style={s.choices}>{(Object.keys(momentTypes) as MomentType[]).map(type => {
         const checked = selectedTypes.includes(type);
@@ -32,13 +34,26 @@ export function MomentSearchOptions({value, change}: Props) {
           <Text style={[s.choiceText, checked && {color: c.accent}]}>{type}</Text>
         </Pressable>;
       })}</View>
-    </Section>
+    </Section>}
+    {showSceneRequests && <Section title="Find specific scenes">
+      <Text style={s.small}>Add one description per scene. Gemini will look for these scenes and create one short per match.</Text>
+      {requests.map((description, index) => <View key={index} style={{gap: 6}}>
+        <TextInput accessibilityLabel={'Scene ' + (index + 1) + ' description'}
+          placeholder={'Scene ' + (index + 1) + ' · characters, dialogue or what happens'} placeholderTextColor={c.muted}
+          value={description} multiline style={[s.input, {minHeight: 80, textAlignVertical: 'top'}]}
+          onChangeText={text => change({...value, sceneRequests: requests.map((item, at) => at === index ? text : item)})}/>
+        <Button label={'Remove scene ' + (index + 1)} variant="outline"
+          onPress={() => change({...value, sceneRequests: requests.filter((_, at) => at !== index)})}/>
+      </View>)}
+      <Button label="Add scene" icon="plus" variant="outline"
+        onPress={() => change({...value, sceneRequests: [...requests, '']})}/>
+    </Section>}
   </View>;
 }
 
-export function OptionsForm({ value, change }: Props) {
+export function OptionsForm({ value, change, showSceneRequests = false }: Props) {
   return <View style={{ gap: 18 }}>
-    <MomentSearchOptions value={value} change={change}/>
+    <MomentSearchOptions value={value} change={change} showSceneRequests={showSceneRequests}/>
     <Section title="Source style">
       <Choices values={['Drama', 'Podcast', 'Vlog', 'Interview', 'Motivational']} selected={value.style} onSelect={style => change({ ...value, style })}/>
     </Section>
